@@ -16,12 +16,16 @@ const MESSAGE_WAIT: Duration = Duration::from_secs(70);
 
 const FIRST_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(300);
+const FIRST_JOIN_RETRY_DELAY: Duration = Duration::from_secs(5);
+const MAX_JOIN_RETRIES: u32 = 6;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 pub struct Channel {
     pub name: String,
     pub search: bool,
+    #[serde(skip)]
+    pub join_retries: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,12 +121,28 @@ impl ServerConnection {
         ))
     }
 
-    pub fn join_channels(&self) {
-        for channel in self.channels.iter() {
+    pub fn join_channels(&mut self) {
+        for channel in self.channels.iter_mut() {
+            channel.join_retries = 0;
             if let Err(error) = self.client.send_join(&channel.name) {
                 log::warn!("Could not join {}: {}", channel.name, error);
             }
         }
+    }
+
+    /// Channels for registered users refuse us until NickServ has processed our login.
+    pub fn next_join_retry(&mut self, channel: &str) -> Option<Duration> {
+        if self.config.nick_password().is_empty() {
+            return None;
+        }
+        let channel = self
+            .channels
+            .iter_mut()
+            .find(|c| c.name.eq_ignore_irc_case(channel))
+            .filter(|c| c.join_retries < MAX_JOIN_RETRIES)?;
+        let delay = FIRST_JOIN_RETRY_DELAY * 2u32.pow(channel.join_retries);
+        channel.join_retries += 1;
+        Some(delay)
     }
 
     pub fn search(&self, query: &str) {
@@ -234,6 +254,30 @@ mod tests {
             server.downloads.insert(id, item);
         }
         server
+    }
+
+    #[tokio::test]
+    async fn join_retries_need_a_login_and_stop_eventually() {
+        let mut server = server_with_downloads(vec![]).await;
+        server.channels.push(Channel {
+            name: "#Test".into(),
+            search: false,
+            join_retries: 0,
+        });
+        assert_eq!(server.next_join_retry("#test"), None);
+
+        server.config.nick_password = Some("secret".into());
+        assert_eq!(server.next_join_retry("#other"), None);
+        let delays: Vec<_> = std::iter::from_fn(|| server.next_join_retry("#test"))
+            .map(|delay| delay.as_secs())
+            .collect();
+        assert_eq!(delays, [5, 10, 20, 40, 80, 160]);
+
+        server.join_channels();
+        assert_eq!(
+            server.next_join_retry("#test"),
+            Some(FIRST_JOIN_RETRY_DELAY)
+        );
     }
 
     #[tokio::test]

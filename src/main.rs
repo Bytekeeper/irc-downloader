@@ -14,7 +14,10 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use dashmap::{mapref::one::Ref, DashMap};
+use dashmap::{
+    mapref::one::{Ref, RefMut},
+    DashMap,
+};
 use futures_util::stream::{AbortHandle, Abortable, Aborted, FuturesUnordered};
 use irc::client::prelude::*;
 use irc::proto::FormattedStringExt;
@@ -151,6 +154,12 @@ impl App {
     fn server(&self, server_id: &str) -> Ref<'_, ServerId, ServerConnection> {
         self.servers
             .get(server_id)
+            .expect("Servers are never removed")
+    }
+
+    fn server_mut(&self, server_id: &str) -> RefMut<'_, ServerId, ServerConnection> {
+        self.servers
+            .get_mut(server_id)
             .expect("Servers are never removed")
     }
 
@@ -300,7 +309,7 @@ async fn main() -> anyhow::Result<()> {
                         .collect::<Vec<_>>()
                 );
                 eprintln!("Tried server: {}", server_id);
-                app_state.server(&server_id).join_channels();
+                app_state.server_mut(&server_id).join_channels();
             }
             Command::NOTICE(_, notice) => {
                 let notice = notice.strip_formatting();
@@ -321,13 +330,15 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            Command::Response(response, args) => {
-                if let (Response::ERR_NOSUCHNICK, Some(nick)) = (response, args.get(1)) {
-                    app_state
-                        .servers
-                        .get_mut(&server_id)
-                        .expect("Server should be connected")
-                        .handle_sender_gone(nick);
+            Command::Response(Response::ERR_NOSUCHNICK, args) => {
+                if let Some(nick) = args.get(1) {
+                    app_state.server_mut(&server_id).handle_sender_gone(nick);
+                }
+            }
+            // The library names 477 after an old standard; today it means "registered users only".
+            Command::Response(Response::ERR_NOCHANMODES, args) => {
+                if let Some(channel) = args.get(1) {
+                    retry_join_later(&app_state, server_id, channel.clone());
                 }
             }
             // Not yet allowed to send messages to other users
@@ -344,6 +355,22 @@ fn retry_requests_later(app_state: &Arc<App>, server_id: ServerId) {
     tokio::spawn(async move {
         tokio::time::sleep_until(retry_at).await;
         app_state.server(&server_id).retry_delayed();
+    });
+}
+
+fn retry_join_later(app_state: &Arc<App>, server_id: ServerId, channel: String) {
+    let retry = app_state.server_mut(&server_id).next_join_retry(&channel);
+    let Some(delay) = retry else {
+        log::warn!("{} on {} only allows registered users", channel, server_id);
+        return;
+    };
+    log::info!("{} refused us, joining again in {:?}", channel, delay);
+    let app_state = app_state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if let Err(error) = app_state.server(&server_id).client.send_join(&channel) {
+            log::warn!("Could not join {}: {}", channel, error);
+        }
     });
 }
 
