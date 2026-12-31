@@ -24,4 +24,5 @@ toml = "1.2.3"
 
 
 [dev-dependencies]
+tokio = { version = "1.55.1", features = ["test-util"] }
 itertools = "0.16.0"

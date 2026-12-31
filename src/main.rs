@@ -302,32 +302,28 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             // Not yet allowed to send messages to other users
-            Command::Raw(code, _) if code == "531" => {
-                let retry_at = app_state
-                    .servers
-                    .get_mut(&server_id)
-                    .expect("Server should be connected")
-                    .mark_downloads_delayed();
-                let app_state = app_state.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep_until(retry_at).await;
-                    log::info!("Retrying downloads of {}", server_id);
-                    let server = &app_state
-                        .servers
-                        .get_mut(&server_id)
-                        .expect("Server should be connected");
-                    for download in server.downloads.iter() {
-                        server
-                            .client
-                            .send_privmsg(&download.nick, &download.request_command)?;
-                    }
-                    Ok::<_, anyhow::Error>(())
-                });
-            }
+            Command::Raw(code, _) if code == "531" => retry_requests_later(&app_state, server_id),
             _ => eprintln!("{:?}", message),
         }
     }
     Ok(())
+}
+
+fn retry_requests_later(app_state: &Arc<App>, server_id: ServerId) {
+    let app_state = app_state.clone();
+    let retry_at = app_state
+        .servers
+        .get(&server_id)
+        .expect("Server should be connected")
+        .mark_downloads_delayed();
+    tokio::spawn(async move {
+        tokio::time::sleep_until(retry_at).await;
+        app_state
+            .servers
+            .get(&server_id)
+            .expect("Server should be connected")
+            .retry_delayed();
+    });
 }
 
 async fn web_server(listener: TcpListener, app_state: Arc<App>) -> anyhow::Result<()> {
