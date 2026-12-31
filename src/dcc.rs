@@ -38,10 +38,12 @@ impl DccSend {
                 capture.name("filesize"),
                 capture.name("id"),
             ) {
-                let Ok(address) = address.as_str()
-                    .parse::<u32>()
-                    .map(Ipv4Addr::from) else { return None; };
-                let Ok(port) = port.as_str().parse::<u16>() else { return None };
+                let Ok(address) = address.as_str().parse::<u32>().map(Ipv4Addr::from) else {
+                    return None;
+                };
+                let Ok(port) = port.as_str().parse::<u16>() else {
+                    return None;
+                };
                 let file_size = file_size
                     .map(|fs| fs.as_str().parse::<usize>())
                     .transpose()
@@ -85,7 +87,9 @@ impl DccSend {
         let mut stream = if self.is_passive() {
             log::info!("Initiating passive download");
             let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::from(0), port)).await?;
-            let std::net::SocketAddr::V4(addr) = listener.local_addr()? else { bail!("Failed to retrieve port") };
+            let std::net::SocketAddr::V4(addr) = listener.local_addr()? else {
+                bail!("Failed to retrieve port")
+            };
             let port = addr.port();
             let msg = format!(
                 "\u{1}DCC SEND {} {} {} {} {}\u{1}",
@@ -102,7 +106,9 @@ impl DccSend {
             log::debug!("Sending to {}: {:?}", nick, msg);
             sender.send_privmsg(nick, msg)?;
             let (stream, other) = timeout(Duration::from_secs(30), listener.accept()).await??;
-            let SocketAddr::V4(addr) = other else { unreachable!("Opened IPv4 port, but got some connection that is not IPv4?!") };
+            let SocketAddr::V4(addr) = other else {
+                unreachable!("Opened IPv4 port, but got some connection that is not IPv4?!")
+            };
             if addr.ip() != self.address.ip() {
                 bail!("IP mismatch on connected client");
             }
@@ -188,7 +194,13 @@ mod tests {
             tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
             anyhow::Ok(())
         };
-        let download = dcc_send.download(client.sender(), "bot".into(), Ipv4Addr::LOCALHOST, 0, &folder);
+        let download = dcc_send.download(
+            client.sender(),
+            "bot".into(),
+            Ipv4Addr::LOCALHOST,
+            0,
+            &folder,
+        );
         let (result, _) = tokio::join!(download, send);
         std::fs::remove_file(folder.join(file_name))?;
         result
@@ -196,7 +208,9 @@ mod tests {
 
     #[tokio::test]
     async fn cut_off_download_fails() {
-        assert!(download_from_local_sender(" 10", b"0123456789").await.is_ok());
+        assert!(download_from_local_sender(" 10", b"0123456789")
+            .await
+            .is_ok());
         assert!(download_from_local_sender(" 10", b"01234").await.is_err());
     }
 

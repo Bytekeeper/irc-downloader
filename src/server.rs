@@ -83,7 +83,10 @@ pub async fn run(
             delay = (delay * 2).min(MAX_RECONNECT_DELAY);
             match connect(&config).await {
                 Ok((client, stream)) => {
-                    let mut server = app.servers.get_mut(&server_id).expect("Servers are never removed");
+                    let mut server = app
+                        .servers
+                        .get_mut(&server_id)
+                        .expect("Servers are never removed");
                     server.client = client;
                     server.connected_at = Instant::now();
                     break stream;
@@ -249,7 +252,10 @@ mod tests {
         assert_eq!(accept("bot[a]"), None);
         assert_eq!(accept("other"), None);
         assert!(server.is_downloading("file.mkv"));
-        assert!(matches!(server.downloads.get(&1).unwrap().status, DownloadStatus::Failed(_)));
+        assert!(matches!(
+            server.downloads.get(&1).unwrap().status,
+            DownloadStatus::Failed(_)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -264,11 +270,20 @@ mod tests {
         let until = server.mark_downloads_delayed();
         assert_eq!(until, Instant::now() + MESSAGE_WAIT);
         server.retry_delayed();
-        assert!(matches!(server.downloads.get(&0).unwrap().status, DownloadStatus::Delayed(_)));
+        assert!(matches!(
+            server.downloads.get(&0).unwrap().status,
+            DownloadStatus::Delayed(_)
+        ));
 
         tokio::time::advance(MESSAGE_WAIT).await;
         server.retry_delayed();
-        assert!(matches!(server.downloads.get(&0).unwrap().status, DownloadStatus::Requested));
-        assert!(matches!(server.downloads.get(&1).unwrap().status, DownloadStatus::Failed(_)));
+        assert!(matches!(
+            server.downloads.get(&0).unwrap().status,
+            DownloadStatus::Requested
+        ));
+        assert!(matches!(
+            server.downloads.get(&1).unwrap().status,
+            DownloadStatus::Failed(_)
+        ));
     }
 }

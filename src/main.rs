@@ -92,7 +92,10 @@ impl DownloadStatus {
     }
 
     pub fn is_waiting(&self) -> bool {
-        matches!(self, Self::Requested | Self::Delayed(_) | Self::SenderAbsent)
+        matches!(
+            self,
+            Self::Requested | Self::Delayed(_) | Self::SenderAbsent
+        )
     }
 }
 
@@ -140,7 +143,9 @@ pub struct App {
 
 impl App {
     fn server(&self, server_id: &str) -> Ref<'_, ServerId, ServerConnection> {
-        self.servers.get(server_id).expect("Servers are never removed")
+        self.servers
+            .get(server_id)
+            .expect("Servers are never removed")
     }
 
     fn accept_offer(
@@ -208,7 +213,12 @@ async fn main() -> anyhow::Result<()> {
 
     let (message_sender, mut messages) = mpsc::channel(100);
     for (server_id, stream) in streams {
-        tokio::spawn(server::run(app_state.clone(), server_id, stream, message_sender.clone()));
+        tokio::spawn(server::run(
+            app_state.clone(),
+            server_id,
+            stream,
+            message_sender.clone(),
+        ));
     }
     drop(message_sender);
 
@@ -222,18 +232,19 @@ async fn main() -> anyhow::Result<()> {
                 if let Some(Prefix::Nickname(nick, _, _)) = message.prefix {
                     if let Some((dcc_send, mut receiver)) = DccSend::from_str(&msg) {
                         let (abort_handle, abort_registration) = AbortHandle::new_pair();
-                        let Some(download_id) =
-                            app_state.accept_offer(&server_id, &nick, &dcc_send.file_name, abort_handle.clone())
-                        else {
+                        let Some(download_id) = app_state.accept_offer(
+                            &server_id,
+                            &nick,
+                            &dcc_send.file_name,
+                            abort_handle.clone(),
+                        ) else {
                             log::warn!("Ignored offer of {} from {}", dcc_send.file_name, nick);
                             continue;
                         };
                         let app_state = app_state.clone();
                         let download_folder = configuration.download_folder.clone();
                         tokio::spawn(async move {
-                            let sender = app_state.server(&server_id)
-                                .client
-                                .sender();
+                            let sender = app_state.server(&server_id).client.sender();
                             let download = dcc_send.download(
                                 sender,
                                 nick,
@@ -283,8 +294,7 @@ async fn main() -> anyhow::Result<()> {
                         .collect::<Vec<_>>()
                 );
                 eprintln!("Tried server: {}", server_id);
-                app_state.server(&server_id)
-                    .join_channels();
+                app_state.server(&server_id).join_channels();
             }
             Command::NOTICE(_, notice) => {
                 let notice = notice.strip_formatting();
@@ -324,12 +334,10 @@ async fn main() -> anyhow::Result<()> {
 
 fn retry_requests_later(app_state: &Arc<App>, server_id: ServerId) {
     let app_state = app_state.clone();
-    let retry_at = app_state.server(&server_id)
-        .mark_downloads_delayed();
+    let retry_at = app_state.server(&server_id).mark_downloads_delayed();
     tokio::spawn(async move {
         tokio::time::sleep_until(retry_at).await;
-        app_state.server(&server_id)
-            .retry_delayed();
+        app_state.server(&server_id).retry_delayed();
     });
 }
 
