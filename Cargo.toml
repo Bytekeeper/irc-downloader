@@ -10,11 +10,11 @@ anyhow = "1.0.70"
 axum = "0.6.12"
 dashmap = "5.4.0"
 futures-util = "0.3.27"
-irc = { git = "https://github.com/aatxe/irc.git" }
+irc = { git = "https://github.com/aatxe/irc.git", default-features = false, features = ["channel-lists", "ctcp", "tls-rust", "toml_config"] }
 lazy_static = "1.4.0"
 log = "0.4.17"
 regex = "1.7.3"
-reqwest = "0.11.16"
+reqwest = { version = "0.11.16", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1.0.158", features = ["derive"] }
 serde_json = "1.0.94"
 simple_logger = "4.1.0"
