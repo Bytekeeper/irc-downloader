@@ -327,16 +327,15 @@ async fn web_server(app_state: Arc<App>) -> anyhow::Result<()> {
     let blub = Router::new()
         .route("/downloads", get(downloads))
         .route("/download", post(request_download))
-        .route("/download/:id", delete(abort_download))
+        .route("/download/{id}", delete(abort_download))
         .route("/search", get(search))
         .route("/events", get(sse_handler))
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .with_state(app_state);
     // .route("/downloads", get
-    axum::Server::bind(&"0.0.0.0:3000".parse().unwrap())
-        .serve(blub.into_make_service())
-        .await
-        .map_err(anyhow::Error::new)
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
+    axum::serve(listener, blub).await?;
+    Ok(())
 }
 
 async fn abort_download(
