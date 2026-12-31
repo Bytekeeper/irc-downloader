@@ -6,7 +6,10 @@ use crate::server::{ServerConfig, ServerConnection, ServerId};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html,
+    },
     routing::{delete, get, post},
     Json, Router,
 };
@@ -29,7 +32,6 @@ use std::sync::{
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
 use tokio_stream::{wrappers::WatchStream, StreamExt, StreamMap};
-use tower_http::services::ServeDir;
 
 lazy_static! {
     pub static ref REX_SEARCH: Regex = Regex::new(
@@ -328,7 +330,7 @@ async fn web_server(app_state: Arc<App>) -> anyhow::Result<()> {
         .route("/download/:id", delete(abort_download))
         .route("/search", get(search))
         .route("/events", get(sse_handler))
-        .nest_service("/", ServeDir::new("frontend/dist"))
+        .route("/", get(|| async { Html(include_str!("index.html")) }))
         .with_state(app_state);
     // .route("/downloads", get
     axum::Server::bind(&"0.0.0.0:3000".parse().unwrap())

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IRC Downloader</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #020617; color: #cbd5e1; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 80rem; margin: 0 auto; padding: 0 1rem; }
+  h1, summary { font-size: 1.875rem; font-weight: 800; border-bottom: 4px solid #6366f1; }
+  h1 { display: flex; gap: 1rem; margin: 0; }
+  form { flex: 1; }
+  input { width: 100%; margin: .25rem 0; padding: .25rem .5rem; border: 0; border-radius: .5rem; background: #334155; color: inherit; font: inherit; font-size: 1rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { margin: .25rem 0; overflow-wrap: anywhere; }
+  li > * { margin-right: .25rem; }
+  button { padding: .25rem 1rem; border: 0; border-radius: .5rem; background: #1e3a8a; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+  button.danger { background: #7f1d1d; }
+  button:hover { background: #1d4ed8; }
+  .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
+  .nick { background: #b45309; }
+  .server { background: #c2410c; }
+  .ok { background: #15803d; }
+  .error { background: #b91c1c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Downloads</h1>
+  <ul id="downloads"></ul>
+  <h1>Search <form id="search"><input name="query" aria-label="Search"></form></h1>
+  <ul id="results"></ul>
+  <details>
+    <summary>Log</summary>
+    <ul id="log"></ul>
+  </details>
+</main>
+<script>
+  const byId = (id) => document.getElementById(id);
+
+  // File names and nicknames come from strangers on IRC, so they must only be inserted as text, never as HTML.
+  function element(tag, className, ...children) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...children);
+    return node;
+  }
+
+  function button(label, className, onClick) {
+    const node = element("button", className, label);
+    node.addEventListener("click", onClick);
+    return node;
+  }
+
+  async function getJson(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    return response.json();
+  }
+
+  const speedFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const rows = new Map();
+
+  function createRow(download) {
+    const status = element("span", "");
+    const row = element("li", "",
+      download.fileName, " from ", element("span", "tag nick", download.nick), " ", status,
+      button("Abort", "danger", async () => {
+        await fetch(`/download/${download.id}`, { method: "DELETE" });
+        updateDownloads();
+      }));
+    byId("downloads").append(row);
+    return { row, status };
+  }
+
+  function progressNodes(entry, { transferred, file_size }) {
+    const bar = element("progress", "");
+    if (file_size) {
+      bar.max = file_size;
+      bar.value = transferred;
+    }
+    const now = performance.now();
+    const previous = entry.sample;
+    entry.sample = { transferred, now };
+    if (!previous) return [bar];
+    const speed = (transferred - previous.transferred) / 1024 / ((now - previous.now) / 1000);
+    return [bar, ` ${speedFormat.format(speed)} KBps`];
+  }
+
+  function statusNodes(entry, status) {
+    if (status.Progress) return progressNodes(entry, status.Progress);
+    entry.sample = undefined;
+    if (status.Failed !== undefined) return [element("span", "tag error", `Failed: ${status.Failed}`)];
+    if (status === "SenderAbsent") return [element("span", "tag error", "Unavailable")];
+    return [element("span", status === "Requested" ? "tag ok" : "tag", status)];
+  }
+
+  async function updateDownloads() {
+    const downloads = await getJson("/downloads");
+    const ids = new Set(downloads.map((download) => download.id));
+    for (const [id, { row }] of rows) {
+      if (!ids.has(id)) {
+        row.remove();
+        rows.delete(id);
+      }
+    }
+    // Rows are kept between updates so that a click on "Abort" is not lost during a refresh.
+    for (const download of downloads) {
+      if (!rows.has(download.id)) rows.set(download.id, createRow(download));
+      const entry = rows.get(download.id);
+      entry.status.replaceChildren(...statusNodes(entry, download.status));
+    }
+  }
+  updateDownloads();
+  setInterval(updateDownloads, 1000);
+
+  function resultRow(result) {
+    const request = async () => {
+      await fetch("/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(result),
+      });
+      updateDownloads();
+    };
+    return element("li", "",
+      button("Download", "", request),
+      element("span", "tag server", result.server),
+      element("span", "tag nick", result.nick),
+      result.fileName);
+  }
+
+  byId("search").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = event.target.elements.query.value;
+    event.target.reset();
+    const results = await getJson("/search?query=" + encodeURIComponent(query));
+    byId("results").replaceChildren(...results.map(resultRow));
+  });
+
+  new EventSource("/events").addEventListener("irc-message", (event) => {
+    const { prefix, message } = JSON.parse(event.data);
+    const log = byId("log");
+    log.append(element("li", "", `${prefix} : ${message}`));
+    if (log.children.length > 100) log.firstChild.remove();
+  });
+</script>
+</body>
+</html>
