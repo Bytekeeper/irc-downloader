@@ -14,7 +14,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use dashmap::DashMap;
+use dashmap::{mapref::one::Ref, DashMap};
 use futures_util::stream::{AbortHandle, Abortable, Aborted, FuturesUnordered};
 use irc::client::prelude::*;
 use irc::proto::FormattedStringExt;
@@ -31,9 +31,9 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, Instant};
-use tokio_stream::{wrappers::WatchStream, StreamExt, StreamMap};
+use tokio_stream::{wrappers::WatchStream, StreamExt};
 
 lazy_static! {
     pub static ref REX_SEARCH: Regex = Regex::new(
@@ -139,6 +139,10 @@ pub struct App {
 }
 
 impl App {
+    fn server(&self, server_id: &str) -> Ref<'_, ServerId, ServerConnection> {
+        self.servers.get(server_id).expect("Servers are never removed")
+    }
+
     fn accept_offer(
         &self,
         server_id: &str,
@@ -182,7 +186,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .expect("Could not retrieve own ip");
     let servers = DashMap::new();
-    let mut streams = StreamMap::new();
+    let mut streams = Vec::new();
     let mut connections: FuturesUnordered<_> = configuration
         .servers
         .drain(..)
@@ -191,7 +195,7 @@ async fn main() -> anyhow::Result<()> {
     while let Some((server_connection, server_id, stream)) = connections.next().await.transpose()? {
         log::info!("Connected to {}", server_id);
         servers.insert(server_id.clone(), server_connection);
-        streams.insert(server_id, stream);
+        streams.push((server_id, stream));
     }
     let app_state = Arc::new(App {
         search: Default::default(),
@@ -202,8 +206,13 @@ async fn main() -> anyhow::Result<()> {
     });
     tokio::spawn(web_server(web_listener, app_state.clone()));
 
-    while let Some((server_id, message)) = streams.next().await {
-        let message = message?;
+    let (message_sender, mut messages) = mpsc::channel(100);
+    for (server_id, stream) in streams {
+        tokio::spawn(server::run(app_state.clone(), server_id, stream, message_sender.clone()));
+    }
+    drop(message_sender);
+
+    while let Some((server_id, message)) = messages.recv().await {
         tx.send(message.clone())?;
         match message.command {
             Command::PRIVMSG(channel, msg) => {
@@ -222,10 +231,7 @@ async fn main() -> anyhow::Result<()> {
                         let app_state = app_state.clone();
                         let download_folder = configuration.download_folder.clone();
                         tokio::spawn(async move {
-                            let sender = app_state
-                                .servers
-                                .get(&server_id)
-                                .expect("Server should be connected")
+                            let sender = app_state.server(&server_id)
                                 .client
                                 .sender();
                             let download = dcc_send.download(
@@ -247,10 +253,7 @@ async fn main() -> anyhow::Result<()> {
                                                 app_state.set_status(&server_id, download_id, DownloadStatus::Failed(error.to_string()));
                                             }
                                             Ok(Ok(())) => {
-                                                app_state
-                                                    .servers
-                                                    .get(&server_id)
-                                                    .expect("Server should be connected")
+                                                app_state.server(&server_id)
                                                     .completed(&download_id);
                                             }
                                         }
@@ -280,11 +283,8 @@ async fn main() -> anyhow::Result<()> {
                         .collect::<Vec<_>>()
                 );
                 eprintln!("Tried server: {}", server_id);
-                app_state
-                    .servers
-                    .get(&server_id)
-                    .expect("Server should be connected")
-                    .join_channels()?;
+                app_state.server(&server_id)
+                    .join_channels();
             }
             Command::NOTICE(_, notice) => {
                 let notice = notice.strip_formatting();
@@ -306,12 +306,12 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             Command::Response(response, args) => {
-                if response == Response::ERR_NOSUCHNICK {
+                if let (Response::ERR_NOSUCHNICK, Some(nick)) = (response, args.get(1)) {
                     app_state
                         .servers
                         .get_mut(&server_id)
                         .expect("Server should be connected")
-                        .handle_sender_gone(&args[1]);
+                        .handle_sender_gone(nick);
                 }
             }
             // Not yet allowed to send messages to other users
@@ -324,17 +324,11 @@ async fn main() -> anyhow::Result<()> {
 
 fn retry_requests_later(app_state: &Arc<App>, server_id: ServerId) {
     let app_state = app_state.clone();
-    let retry_at = app_state
-        .servers
-        .get(&server_id)
-        .expect("Server should be connected")
+    let retry_at = app_state.server(&server_id)
         .mark_downloads_delayed();
     tokio::spawn(async move {
         tokio::time::sleep_until(retry_at).await;
-        app_state
-            .servers
-            .get(&server_id)
-            .expect("Server should be connected")
+        app_state.server(&server_id)
             .retry_delayed();
     });
 }
@@ -419,9 +413,7 @@ async fn search(
 ) -> Result<Json<Vec<SearchResult>>, StatusCode> {
     state.search.lock().unwrap().results.clear();
     for server in state.servers.iter_mut() {
-        server
-            .search(&search_query.query)
-            .map_err(|_err| StatusCode::INTERNAL_SERVER_ERROR)?;
+        server.search(&search_query.query);
     }
     // TODO find a better way to wait for results
     tokio::time::sleep(Duration::from_millis(1000)).await;

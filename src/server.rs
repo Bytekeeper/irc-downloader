@@ -1,14 +1,22 @@
-use crate::{DownloadId, DownloadItem, DownloadStatus, IrcCase};
+use crate::{retry_requests_later, App, DownloadId, DownloadItem, DownloadStatus, IrcCase};
 use dashmap::DashMap;
 use futures_util::stream::AbortHandle;
 use irc::client::{data::Config, Client, ClientStream};
+use irc::proto::Message;
 use serde::{Deserialize, Serialize};
-use tokio::time::{Duration, Instant};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio::time::{timeout, Duration, Instant};
+use tokio_stream::StreamExt;
 
 pub type ServerId = String;
 
 /// Some servers block private messages for about a minute after connecting.
 const MESSAGE_WAIT: Duration = Duration::from_secs(70);
+
+const FIRST_RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(300);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 pub struct Channel {
@@ -23,20 +31,79 @@ pub struct ServerConfig {
 }
 
 pub struct ServerConnection {
+    config: Config,
     pub client: Client,
     pub channels: Vec<Channel>,
     pub downloads: DashMap<DownloadId, DownloadItem>,
     pub connected_at: Instant,
 }
 
+async fn connect(config: &Config) -> anyhow::Result<(Client, ClientStream)> {
+    let mut client = timeout(CONNECT_TIMEOUT, Client::from_config(config.clone())).await??;
+    client.identify()?;
+    let stream = client.stream()?;
+    Ok((client, stream))
+}
+
+/// Forwards all messages of one server and reconnects whenever the connection is lost.
+pub async fn run(
+    app: Arc<App>,
+    server_id: ServerId,
+    mut stream: ClientStream,
+    messages: mpsc::Sender<(ServerId, Message)>,
+) {
+    let config = app.server(&server_id).config.clone();
+    let mut delay = FIRST_RECONNECT_DELAY;
+    loop {
+        let connected_at = Instant::now();
+        loop {
+            match stream.next().await {
+                Some(Ok(message)) => {
+                    if messages.send((server_id.clone(), message)).await.is_err() {
+                        return;
+                    }
+                }
+                Some(Err(error)) => {
+                    log::warn!("Lost connection to {}: {}", server_id, error);
+                    break;
+                }
+                None => {
+                    log::warn!("{} closed the connection", server_id);
+                    break;
+                }
+            }
+        }
+        drop(stream);
+        // A server that accepts and then drops us at once must not reset the delay.
+        if connected_at.elapsed() > MAX_RECONNECT_DELAY {
+            delay = FIRST_RECONNECT_DELAY;
+        }
+        stream = loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(MAX_RECONNECT_DELAY);
+            match connect(&config).await {
+                Ok((client, stream)) => {
+                    let mut server = app.servers.get_mut(&server_id).expect("Servers are never removed");
+                    server.client = client;
+                    server.connected_at = Instant::now();
+                    break stream;
+                }
+                Err(error) => log::warn!("Could not reconnect to {}: {}", server_id, error),
+            }
+        };
+        log::info!("Reconnected to {}", server_id);
+        // Requests sent just before the connection was lost may never have arrived.
+        retry_requests_later(&app, server_id.clone());
+    }
+}
+
 impl ServerConnection {
     pub async fn new(config: ServerConfig) -> anyhow::Result<(Self, ServerId, ClientStream)> {
         let server = config.config.server.clone().expect("Server URL missing");
-        let mut client = Client::from_config(config.config).await?;
-        client.identify()?;
-        let stream = client.stream()?;
+        let (client, stream) = connect(&config.config).await?;
         Ok((
             Self {
+                config: config.config,
                 client,
                 channels: config.channels,
                 downloads: DashMap::new(),
@@ -47,19 +114,21 @@ impl ServerConnection {
         ))
     }
 
-    pub fn join_channels(&self) -> anyhow::Result<()> {
+    pub fn join_channels(&self) {
         for channel in self.channels.iter() {
-            self.client.send_join(&channel.name)?;
+            if let Err(error) = self.client.send_join(&channel.name) {
+                log::warn!("Could not join {}: {}", channel.name, error);
+            }
         }
-        Ok(())
     }
 
-    pub fn search(&self, query: &str) -> anyhow::Result<()> {
+    pub fn search(&self, query: &str) {
         for channel in self.channels.iter().filter(|c| c.search) {
-            self.client
-                .send_privmsg(&channel.name, format!("!s {}", query))?;
+            let request = format!("!s {}", query);
+            if let Err(error) = self.client.send_privmsg(&channel.name, request) {
+                log::warn!("Could not search in {}: {}", channel.name, error);
+            }
         }
-        Ok(())
     }
 
     pub fn mark_downloads_delayed(&self) -> Instant {
