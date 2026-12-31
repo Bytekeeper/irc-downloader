@@ -78,7 +78,22 @@ pub enum DownloadStatus {
     Delayed(#[serde(skip)] Instant),
     Progress(DownloadProgress),
     Failed(String),
-    Connecting,
+    Connecting(#[serde(skip)] AbortHandle),
+}
+
+impl DownloadStatus {
+    /// Only running downloads have one.
+    pub fn abort_handle(&self) -> Option<&AbortHandle> {
+        match self {
+            Self::Connecting(abort_handle) => Some(abort_handle),
+            Self::Progress(progress) => Some(&progress.abort_handle),
+            _ => None,
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, Self::Requested | Self::Delayed(_) | Self::SenderAbsent)
+    }
 }
 
 #[derive(Deserialize)]
@@ -121,6 +136,30 @@ pub struct App {
     myip: Ipv4Addr,
     servers: DashMap<String, ServerConnection>,
     download_id: AtomicUsize,
+}
+
+impl App {
+    fn accept_offer(
+        &self,
+        server_id: &str,
+        nick: &str,
+        file_name: &str,
+        abort_handle: AbortHandle,
+    ) -> Option<DownloadId> {
+        let file_in_use = self.servers.iter().any(|s| s.is_downloading(file_name));
+        self.servers
+            .get(server_id)?
+            .accept_offer(nick, file_name, file_in_use, abort_handle)
+    }
+
+    /// Does nothing if the user has aborted the download in the meantime.
+    fn set_status(&self, server_id: &str, id: DownloadId, status: DownloadStatus) {
+        if let Some(server) = self.servers.get(server_id) {
+            if let Some(mut download) = server.downloads.get_mut(&id) {
+                download.status = status;
+            }
+        }
+    }
 }
 
 #[tokio::main]
@@ -173,57 +212,41 @@ async fn main() -> anyhow::Result<()> {
                 }
                 if let Some(Prefix::Nickname(nick, _, _)) = message.prefix {
                     if let Some((dcc_send, mut receiver)) = DccSend::from_str(&msg) {
+                        let (abort_handle, abort_registration) = AbortHandle::new_pair();
+                        let Some(download_id) =
+                            app_state.accept_offer(&server_id, &nick, &dcc_send.file_name, abort_handle.clone())
+                        else {
+                            log::warn!("Ignored offer of {} from {}", dcc_send.file_name, nick);
+                            continue;
+                        };
                         let app_state = app_state.clone();
                         let download_folder = configuration.download_folder.clone();
                         tokio::spawn(async move {
-                            let (download_id, download) = {
-                                let server = &app_state
-                                    .servers
-                                    .get(&server_id)
-                                    .expect("Server should be connected");
-                                let client = &server.client;
-                                let mut download = server.downloads.iter_mut()
-                                    .find(|d| d.file_name == dcc_send.file_name)
-                                    .expect("Associated download not found. TODO: This can happen if someone is 'trolling' us or the name is different.");
-                                if matches!(download.status, DownloadStatus::Connecting) {
-                                    log::warn!("Download in progress already");
-                                    return;
-                                }
-                                download.status = DownloadStatus::Connecting;
-                                (
-                                    download.id,
-                                    dcc_send.download(
-                                        client.sender(),
-                                        nick,
-                                        app_state.myip,
-                                        configuration.port,
-                                        &download_folder,
-                                    ),
-                                )
-                            };
-                            let (abort_handle, abort_registration) = AbortHandle::new_pair();
+                            let sender = app_state
+                                .servers
+                                .get(&server_id)
+                                .expect("Server should be connected")
+                                .client
+                                .sender();
+                            let download = dcc_send.download(
+                                sender,
+                                nick,
+                                app_state.myip,
+                                configuration.port,
+                                &download_folder,
+                            );
                             let download = Abortable::new(download, abort_registration);
                             tokio::pin!(download);
                             loop {
                                 tokio::select! {
-                                    x = &mut download => {
-                                        match x {
-                                            Err(Aborted) => {
-                                                eprintln!("Aborted");
+                                    result = &mut download => {
+                                        match result {
+                                            Err(Aborted) => log::info!("Aborted {}", dcc_send.file_name),
+                                            Ok(Err(error)) => {
+                                                log::warn!("Download of {} failed: {}", dcc_send.file_name, error);
+                                                app_state.set_status(&server_id, download_id, DownloadStatus::Failed(error.to_string()));
                                             }
-                                            Ok(Err(y)) => {
-                                                eprintln!("Download error: {}", y);
-                                                app_state
-                                                    .servers
-                                                    .get(&server_id)
-                                                    .expect("Server should be connected")
-                                                    .downloads
-                                                    .get_mut(&download_id)
-                                                    .expect("File name mismatch")
-                                                    .status = DownloadStatus::Failed(format!("{}", y));
-                                            }
-                                            Ok(Ok(_)) => {
-                                                eprintln!("Download completed");
+                                            Ok(Ok(())) => {
                                                 app_state
                                                     .servers
                                                     .get(&server_id)
@@ -233,23 +256,13 @@ async fn main() -> anyhow::Result<()> {
                                         }
                                         break;
                                     }
-                                    _ = receiver.changed() => {
-                                        // eprintln!("Progress : {:?}", receiver.borrow().transferred_bytes);
+                                    Ok(()) = receiver.changed() => {
                                         let transferred = receiver.borrow().transferred_bytes;
-                                        app_state
-                                            .servers
-                                            .get(&server_id)
-                                            .expect("Server should be connected")
-                                            .downloads
-                                            .get_mut(&download_id)
-                                            .expect("File name mismatch")
-                                            .status = DownloadStatus::Progress(DownloadProgress {
+                                        app_state.set_status(&server_id, download_id, DownloadStatus::Progress(DownloadProgress {
                                             transferred,
-                                            file_size: dcc_send
-                                                .file_size
-                                                .and_then(NonZeroUsize::new),
-                                            abort_handle: abort_handle.clone()
-                                        });
+                                            file_size: dcc_send.file_size.and_then(NonZeroUsize::new),
+                                            abort_handle: abort_handle.clone(),
+                                        }));
                                     }
                                 }
                             }

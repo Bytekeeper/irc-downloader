@@ -1,5 +1,6 @@
 use crate::{DownloadId, DownloadItem, DownloadStatus, IrcCase};
 use dashmap::DashMap;
+use futures_util::stream::AbortHandle;
 use irc::client::{data::Config, Client, ClientStream};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Duration, Instant};
@@ -88,27 +89,43 @@ impl ServerConnection {
         }
     }
 
+    pub fn is_downloading(&self, file_name: &str) -> bool {
+        self.downloads
+            .iter()
+            .any(|d| d.file_name == file_name && d.status.abort_handle().is_some())
+    }
+
+    pub fn accept_offer(
+        &self,
+        nick: &str,
+        file_name: &str,
+        file_in_use: bool,
+        abort_handle: AbortHandle,
+    ) -> Option<DownloadId> {
+        let mut download = self.downloads.iter_mut().find(|d| {
+            d.file_name == file_name && d.nick.eq_ignore_irc_case(nick) && d.status.is_waiting()
+        })?;
+        if file_in_use {
+            download.status = DownloadStatus::Failed("This file is already downloading".into());
+            return None;
+        }
+        download.status = DownloadStatus::Connecting(abort_handle);
+        Some(download.id)
+    }
+
     pub fn handle_sender_gone(&mut self, nick: &str) {
         for mut item in self.downloads.iter_mut() {
-            if item.nick.eq_ignore_irc_case(nick) {
+            if item.nick.eq_ignore_irc_case(nick) && item.status.is_waiting() {
                 item.status = DownloadStatus::SenderAbsent;
             }
         }
     }
 
     pub fn abort_download(&self, id: &DownloadId) {
-        let download = self.downloads.remove(id);
-        if let Some((
-            _,
-            DownloadItem {
-                file_name,
-                status: DownloadStatus::Progress(progress),
-                ..
-            },
-        )) = download
-        {
-            log::info!("Aborted download of {}", file_name);
-            progress.abort_handle.abort();
+        if let Some((_, download)) = self.downloads.remove(id) {
+            if let Some(abort_handle) = download.status.abort_handle() {
+                abort_handle.abort();
+            }
         }
     }
 
@@ -145,6 +162,25 @@ mod tests {
             server.downloads.insert(id, item);
         }
         server
+    }
+
+    #[tokio::test]
+    async fn offers_need_the_requested_sender_and_a_free_file() {
+        let server = server_with_downloads(vec![
+            ("bot[a]", DownloadStatus::Requested),
+            ("other", DownloadStatus::Requested),
+        ])
+        .await;
+        let accept = |nick| {
+            let in_use = server.is_downloading("file.mkv");
+            server.accept_offer(nick, "file.mkv", in_use, AbortHandle::new_pair().0)
+        };
+        assert_eq!(accept("stranger"), None);
+        assert_eq!(accept("BOT{a}"), Some(0));
+        assert_eq!(accept("bot[a]"), None);
+        assert_eq!(accept("other"), None);
+        assert!(server.is_downloading("file.mkv"));
+        assert!(matches!(server.downloads.get(&1).unwrap().status, DownloadStatus::Failed(_)));
     }
 
     #[tokio::test(start_paused = true)]
