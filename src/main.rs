@@ -3,6 +3,7 @@ mod server;
 
 use crate::dcc::DccSend;
 use crate::server::{ServerConfig, ServerConnection, ServerId};
+use anyhow::Context;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -29,6 +30,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
 };
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
 use tokio_stream::{wrappers::WatchStream, StreamExt, StreamMap};
@@ -128,6 +130,11 @@ async fn main() -> anyhow::Result<()> {
     let mut configuration: Configuration =
         toml::from_str(std::str::from_utf8(&std::fs::read("config.toml")?)?)?;
 
+    let web_address = "0.0.0.0:3000";
+    let web_listener = TcpListener::bind(web_address)
+        .await
+        .with_context(|| format!("Could not open web address {web_address}"))?;
+
     let (tx, message_receiver) = watch::channel(Message::new(None, "DIE", vec![])?);
     let myip: std::net::Ipv4Addr = reqwest::get("https://api.ipify.org/")
         .await?
@@ -154,7 +161,7 @@ async fn main() -> anyhow::Result<()> {
         servers,
         download_id: AtomicUsize::new(0),
     });
-    tokio::spawn(web_server(app_state.clone()));
+    tokio::spawn(web_server(web_listener, app_state.clone()));
 
     while let Some((server_id, message)) = streams.next().await {
         let message = message?;
@@ -323,7 +330,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn web_server(app_state: Arc<App>) -> anyhow::Result<()> {
+async fn web_server(listener: TcpListener, app_state: Arc<App>) -> anyhow::Result<()> {
     let blub = Router::new()
         .route("/downloads", get(downloads))
         .route("/download", post(request_download))
@@ -333,7 +340,6 @@ async fn web_server(app_state: Arc<App>) -> anyhow::Result<()> {
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .with_state(app_state);
     // .route("/downloads", get
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     axum::serve(listener, blub).await?;
     Ok(())
 }
