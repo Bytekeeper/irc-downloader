@@ -47,6 +47,12 @@ pub struct Configuration {
     servers: Vec<ServerConfig>,
     download_folder: PathBuf,
     port: u16,
+    #[serde(default = "default_web_port")]
+    web_port: u16,
+}
+
+fn default_web_port() -> u16 {
+    4000
 }
 
 pub type DownloadId = usize;
@@ -178,10 +184,10 @@ async fn main() -> anyhow::Result<()> {
     let mut configuration: Configuration =
         toml::from_str(std::str::from_utf8(&std::fs::read("config.toml")?)?)?;
 
-    let web_address = "0.0.0.0:3000";
-    let web_listener = TcpListener::bind(web_address)
+    let web_port = configuration.web_port;
+    let web_listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, web_port))
         .await
-        .with_context(|| format!("Could not open web address {web_address}"))?;
+        .with_context(|| format!("Could not open web port {web_port}"))?;
 
     let (tx, message_receiver) = watch::channel(Message::new(None, "DIE", vec![])?);
     let myip: std::net::Ipv4Addr = reqwest::get("https://api.ipify.org/")
