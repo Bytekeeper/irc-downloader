@@ -72,6 +72,8 @@ pub struct DownloadItem {
     pub status: DownloadStatus,
     #[serde(skip)]
     pub request_command: String,
+    #[serde(skip)]
+    pub retries: u32,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -86,7 +88,11 @@ pub struct DownloadProgress {
 pub enum DownloadStatus {
     Requested,
     SenderAbsent,
-    Delayed(#[serde(skip)] Instant),
+    Delayed {
+        #[serde(skip)]
+        until: Instant,
+        reason: String,
+    },
     Progress(DownloadProgress),
     Failed(String),
     Connecting(#[serde(skip)] AbortHandle),
@@ -105,7 +111,7 @@ impl DownloadStatus {
     pub fn is_waiting(&self) -> bool {
         matches!(
             self,
-            Self::Requested | Self::Delayed(_) | Self::SenderAbsent
+            Self::Requested | Self::Delayed { .. } | Self::SenderAbsent
         )
     }
 }
@@ -351,17 +357,28 @@ async fn main() -> anyhow::Result<()> {
                     retry_join_later(&app_state, server_id, channel.clone());
                 }
             }
-            // Not yet allowed to send messages to other users
-            Command::Raw(code, _) if code == "531" => retry_requests_later(&app_state, server_id),
+            // We may not message this user, for example because we are not logged in yet.
+            Command::Raw(code, args) if code == "531" => {
+                let nick = args.get(1).filter(|_| args.len() > 2);
+                let reason = args.last().map_or("Refused by the server", String::as_str);
+                let name = nick.map_or("a user", String::as_str);
+                log::warn!("{} refused our request to {}: {}", server_id, name, reason);
+                retry_requests_later(&app_state, server_id, nick.map(String::as_str), reason);
+            }
             _ => eprintln!("{:?}", message),
         }
     }
     Ok(())
 }
 
-fn retry_requests_later(app_state: &Arc<App>, server_id: ServerId) {
+fn retry_requests_later(
+    app_state: &Arc<App>,
+    server_id: ServerId,
+    nick: Option<&str>,
+    reason: &str,
+) {
     let app_state = app_state.clone();
-    let retry_at = app_state.server(&server_id).mark_downloads_delayed();
+    let retry_at = app_state.server(&server_id).delay_requests(nick, reason);
     tokio::spawn(async move {
         tokio::time::sleep_until(retry_at).await;
         app_state.server(&server_id).retry_delayed();
@@ -434,6 +451,7 @@ async fn request_download(
             nick: nick.clone(),
             status: DownloadStatus::Requested,
             request_command: command.clone(),
+            retries: 0,
         },
     );
     eprintln!("Requesting DL: {} {}", nick, command);

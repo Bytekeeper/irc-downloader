@@ -103,6 +103,7 @@
     if (status.Progress) return progressNodes(entry, status.Progress);
     entry.sample = undefined;
     if (status.Failed !== undefined) return [element("span", "tag error", `Failed: ${status.Failed}`)];
+    if (status.Delayed) return [element("span", "tag", `Delayed: ${status.Delayed.reason}`)];
     if (status === "SenderAbsent") return [element("span", "tag error", "Unavailable")];
     return [element("span", status === "Requested" ? "tag ok" : "tag", status)];
   }

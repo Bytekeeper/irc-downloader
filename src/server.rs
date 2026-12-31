@@ -13,6 +13,7 @@ pub type ServerId = String;
 
 /// Some servers block private messages for about a minute after connecting.
 const MESSAGE_WAIT: Duration = Duration::from_secs(70);
+const MAX_REQUEST_RETRIES: u32 = 3;
 
 const FIRST_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(300);
@@ -100,7 +101,7 @@ pub async fn run(
         };
         log::info!("Reconnected to {}", server_id);
         // Requests sent just before the connection was lost may never have arrived.
-        retry_requests_later(&app, server_id.clone());
+        retry_requests_later(&app, server_id.clone(), None, "The connection was lost");
     }
 }
 
@@ -154,15 +155,23 @@ impl ServerConnection {
         }
     }
 
-    pub fn mark_downloads_delayed(&self) -> Instant {
+    /// Without a nick, this concerns the requests to all senders.
+    pub fn delay_requests(&self, nick: Option<&str>, reason: &str) -> Instant {
         let now = Instant::now();
         let until = Some(self.connected_at + MESSAGE_WAIT)
             .filter(|until| *until > now)
             .unwrap_or(now + MESSAGE_WAIT);
         for mut item in self.downloads.iter_mut() {
-            if matches!(item.status, DownloadStatus::Requested) {
-                item.status = DownloadStatus::Delayed(until);
+            let concerned = nick.is_none_or(|nick| item.nick.eq_ignore_irc_case(nick));
+            if !concerned || !matches!(item.status, DownloadStatus::Requested) {
+                continue;
             }
+            let reason = reason.to_string();
+            item.status = if item.retries < MAX_REQUEST_RETRIES {
+                DownloadStatus::Delayed { until, reason }
+            } else {
+                DownloadStatus::Failed(reason)
+            };
         }
         until
     }
@@ -170,7 +179,7 @@ impl ServerConnection {
     pub fn retry_delayed(&self) {
         let now = Instant::now();
         for mut item in self.downloads.iter_mut() {
-            if !matches!(item.status, DownloadStatus::Delayed(until) if until <= now) {
+            if !matches!(item.status, DownloadStatus::Delayed { until, .. } if until <= now) {
                 continue;
             }
             log::info!("Retrying download of {}", item.file_name);
@@ -178,6 +187,7 @@ impl ServerConnection {
                 log::warn!("Could not request {}: {}", item.file_name, error);
             }
             item.status = DownloadStatus::Requested;
+            item.retries += 1;
         }
     }
 
@@ -250,6 +260,7 @@ mod tests {
                 nick: nick.into(),
                 status,
                 request_command: "xdcc send #1".into(),
+                retries: 0,
             };
             server.downloads.insert(id, item);
         }
@@ -303,31 +314,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn retries_wait_even_long_after_connecting() {
+    async fn refused_requests_wait_and_finally_fail() {
         let server = server_with_downloads(vec![
-            ("a", DownloadStatus::Requested),
-            ("b", DownloadStatus::Failed("x".into())),
+            ("bot", DownloadStatus::Requested),
+            ("other", DownloadStatus::Requested),
         ])
         .await;
+        let status = |id| server.downloads.get(&id).unwrap().status.clone();
         tokio::time::advance(MESSAGE_WAIT * 2).await;
 
-        let until = server.mark_downloads_delayed();
-        assert_eq!(until, Instant::now() + MESSAGE_WAIT);
-        server.retry_delayed();
-        assert!(matches!(
-            server.downloads.get(&0).unwrap().status,
-            DownloadStatus::Delayed(_)
-        ));
+        for _ in 0..MAX_REQUEST_RETRIES {
+            let until = server.delay_requests(Some("BOT"), "log in first");
+            assert_eq!(until, Instant::now() + MESSAGE_WAIT);
+            server.retry_delayed();
+            assert!(matches!(status(0), DownloadStatus::Delayed { .. }));
 
-        tokio::time::advance(MESSAGE_WAIT).await;
-        server.retry_delayed();
-        assert!(matches!(
-            server.downloads.get(&0).unwrap().status,
-            DownloadStatus::Requested
-        ));
-        assert!(matches!(
-            server.downloads.get(&1).unwrap().status,
-            DownloadStatus::Failed(_)
-        ));
+            tokio::time::advance(MESSAGE_WAIT).await;
+            server.retry_delayed();
+            assert!(matches!(status(0), DownloadStatus::Requested));
+        }
+        server.delay_requests(Some("bot"), "log in first");
+        assert!(matches!(status(0), DownloadStatus::Failed(reason) if reason == "log in first"));
+        assert!(matches!(status(1), DownloadStatus::Requested));
     }
 }
