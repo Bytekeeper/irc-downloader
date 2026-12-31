@@ -9,9 +9,11 @@
   body { margin: 0; background: #020617; color: #cbd5e1; font: 16px/1.5 system-ui, sans-serif; }
   main { max-width: 80rem; margin: 0 auto; padding: 0 1rem; }
   h1, summary { font-size: 1.875rem; font-weight: 800; border-bottom: 4px solid #6366f1; }
+  h2 { margin: .5rem 0 0; font-size: 1.25rem; }
   details details { margin-left: 1rem; }
   details .tag { padding: 0 .25rem; }
-  details details summary { font-size: 1.25rem; border-bottom-width: 2px; }
+  details details summary { font-size: 1rem; border-bottom: 0; cursor: pointer; }
+  details details ul { margin-left: 1rem; }
   h1 { display: flex; gap: 1rem; margin: 0; }
   form { flex: 1; }
   input { width: 100%; margin: .25rem 0; padding: .25rem .5rem; border: 0; border-radius: .5rem; background: #334155; color: inherit; font: inherit; font-size: 1rem; }
@@ -37,9 +39,12 @@
   <ul id="results"></ul>
   <details>
     <summary>Log</summary>
-    <details><summary>Server</summary><ul id="log-server"></ul></details>
-    <details><summary>Channel</summary><ul id="log-channel"></ul></details>
-    <details><summary>User</summary><ul id="log-user"></ul></details>
+    <h2>Server</h2>
+    <div id="log-server"></div>
+    <h2>Channel</h2>
+    <div id="log-channel"></div>
+    <h2>User</h2>
+    <div id="log-user"></div>
   </details>
 </main>
 <script>
@@ -149,20 +154,37 @@
     byId("results").replaceChildren(...results.map(resultRow));
   });
 
+  const logSections = new Map();
+
+  function logSection({ kind, server, name }) {
+    const key = [kind, server, name.toLowerCase()].join(" ");
+    if (!logSections.has(key)) {
+      const summary = element("summary", "", name);
+      if (kind !== "server") summary.append(" ", element("span", "tag server", server));
+      const list = element("ul", "");
+      const section = element("details", "", summary, list);
+      section.dataset.key = key;
+      const group = byId(`log-${kind}`);
+      const next = [...group.children].find((other) => other.dataset.key > key);
+      group.insertBefore(section, next ?? null);
+      logSections.set(key, list);
+    }
+    return logSections.get(key);
+  }
+
   const events = new EventSource("/events");
   // The server sends its history on every connect, also when the browser reconnects by itself.
   events.addEventListener("open", () => {
-    for (const section of ["server", "channel", "user"]) byId(`log-${section}`).replaceChildren();
+    for (const list of logSections.values()) list.replaceChildren();
   });
   events.addEventListener("irc-message", (event) => {
-    const { section, server, channel, nick, text } = JSON.parse(event.data);
-    const log = byId(`log-${section}`);
-    const row = element("li", "", element("span", "tag server", server));
-    if (channel) row.append(element("span", "tag", channel));
-    if (nick) row.append(element("span", "tag nick", nick));
-    row.append(text);
-    log.append(row);
-    if (log.children.length > 100) log.firstChild.remove();
+    const entry = JSON.parse(event.data);
+    const list = logSection(entry);
+    const row = element("li", "");
+    if (entry.nick) row.append(element("span", "tag nick", entry.nick));
+    row.append(entry.text);
+    list.append(row);
+    if (list.children.length > 100) list.firstChild.remove();
   });
 </script>
 </body>

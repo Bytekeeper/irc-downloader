@@ -259,7 +259,9 @@ async fn main() -> anyhow::Result<()> {
     drop(message_sender);
 
     while let Some((server_id, message)) = messages.recv().await {
-        app_state.log.add(LogEntry::new(&server_id, &message));
+        if let Some(entry) = LogEntry::new(&server_id, &message) {
+            app_state.log.add(entry);
+        }
         match message.command {
             Command::PRIVMSG(channel, msg) => {
                 if !channel.starts_with('#') {

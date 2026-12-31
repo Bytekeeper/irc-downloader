@@ -1,14 +1,14 @@
 use irc::proto::{Command, FormattedStringExt, Message, Prefix};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 const HISTORY_PER_SECTION: usize = 100;
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
-pub enum Section {
+pub enum Kind {
     Server,
     Channel,
     User,
@@ -16,15 +16,19 @@ pub enum Section {
 
 #[derive(Serialize, Clone)]
 pub struct LogEntry {
-    pub section: Section,
+    pub kind: Kind,
     pub server: String,
-    pub channel: Option<String>,
+    /// The server, channel or user whose section this belongs to.
+    pub name: String,
+    /// Who wrote it, if the name does not already say so.
     pub nick: Option<String>,
     pub text: String,
 }
 
+type SectionKey = (Kind, String, String);
+
 pub struct Log {
-    history: Mutex<[VecDeque<LogEntry>; 3]>,
+    history: Mutex<BTreeMap<SectionKey, VecDeque<LogEntry>>>,
     live: broadcast::Sender<LogEntry>,
 }
 
@@ -38,7 +42,12 @@ impl Log {
 
     pub fn add(&self, entry: LogEntry) {
         let mut history = self.history.lock().unwrap();
-        let section = &mut history[entry.section as usize];
+        let key = (
+            entry.kind,
+            entry.server.clone(),
+            entry.name.to_ascii_lowercase(),
+        );
+        let section = history.entry(key).or_default();
         if section.len() == HISTORY_PER_SECTION {
             section.pop_front();
         }
@@ -50,32 +59,34 @@ impl Log {
 
     pub fn subscribe(&self) -> (Vec<LogEntry>, broadcast::Receiver<LogEntry>) {
         let history = self.history.lock().unwrap();
-        let entries = history.iter().flatten().cloned().collect();
+        let entries = history.values().flatten().cloned().collect();
         (entries, self.live.subscribe())
     }
 }
 
 impl LogEntry {
-    pub fn new(server: &str, message: &Message) -> Self {
+    /// Returns nothing for messages that belong to no section.
+    pub fn new(server: &str, message: &Message) -> Option<Self> {
         let nick = match &message.prefix {
             Some(Prefix::Nickname(nick, _, _)) => Some(nick.clone()),
             _ => None,
         };
-        let channel = channel(&message.command);
-        let section = match &message.command {
-            _ if channel.is_some() => Section::Channel,
-            // These name no channel, but busy channels would flood the private messages with them.
-            Command::QUIT(_) | Command::NICK(_) => Section::Channel,
-            Command::PRIVMSG(..) | Command::NOTICE(..) if nick.is_some() => Section::User,
-            _ => Section::Server,
+        let (kind, name, nick) = match (&message.command, channel(&message.command), nick) {
+            // They do not say which channels they concern.
+            (Command::QUIT(_) | Command::NICK(_), _, _) => return None,
+            (_, Some(channel), nick) => (Kind::Channel, channel.to_string(), nick),
+            (Command::PRIVMSG(..) | Command::NOTICE(..), None, Some(nick)) => {
+                (Kind::User, nick, None)
+            }
+            _ => (Kind::Server, server.to_string(), None),
         };
-        Self {
-            section,
+        Some(Self {
+            kind,
             server: server.to_string(),
-            channel: channel.map(str::to_string),
+            name,
             nick,
             text: text(&message.command),
-        }
+        })
     }
 }
 
@@ -113,63 +124,66 @@ fn text(command: &Command) -> String {
 mod tests {
     use super::*;
 
+    fn entry(line: &str) -> Option<LogEntry> {
+        LogEntry::new("server", &format!("{line}\r\n").parse().unwrap())
+    }
+
     #[test]
     fn new_subscribers_get_the_latest_history_then_live_entries() {
         let log = Log::new();
-        let add = |line: &str| {
-            let message: Message = format!("{line}\r\n").parse().unwrap();
-            log.add(LogEntry::new("server", &message));
-        };
+        let add = |line: &str| log.add(entry(line).unwrap());
         add(":bot!b@c NOTICE me :queued");
+        add(":a!b@c PRIVMSG #other :hello");
         for i in 0..=HISTORY_PER_SECTION {
-            add(&format!(":a!b@c PRIVMSG #chan :{i}"));
+            let channel = if i % 2 == 0 { "#chan" } else { "#Chan" };
+            add(&format!(":a!b@c PRIVMSG {channel} :{i}"));
         }
         let (history, mut live) = log.subscribe();
         add(":a!b@c PRIVMSG #chan :live");
 
         let texts: Vec<_> = history.iter().map(|entry| entry.text.as_str()).collect();
-        assert_eq!(texts.len(), HISTORY_PER_SECTION + 1);
-        assert_eq!((texts[0], texts[99], texts[100]), ("1", "100", "queued"));
+        assert_eq!(texts.len(), HISTORY_PER_SECTION + 2);
+        assert_eq!((texts[0], texts[99]), ("1", "100"));
+        assert_eq!(texts[100..], ["hello", "queued"]);
         assert_eq!(live.try_recv().unwrap().text, "live");
         assert!(live.try_recv().is_err());
     }
 
     #[test]
     fn messages_are_sorted_into_sections() {
-        for (line, section, text) in [
+        for (line, kind, name, text) in [
+            (":x.net 372 me :#1 rule", Kind::Server, "server", "#1 rule"),
             (
-                ":irc.x.net 372 me :#1 rule: be nice",
-                Section::Server,
-                "#1 rule: be nice",
+                ":x.net NOTICE * :No ident",
+                Kind::Server,
+                "server",
+                "No ident",
             ),
             (
-                ":irc.x.net NOTICE * :*** No ident",
-                Section::Server,
-                "*** No ident",
+                ":x.net 332 me #chan :Hi all",
+                Kind::Channel,
+                "#chan",
+                "#chan Hi all",
             ),
-            ("PING :abc", Section::Server, "PING abc"),
             (
-                ":irc.x.net 332 me #chan :The topic",
-                Section::Channel,
-                "#chan The topic",
+                ":a!b@c PRIVMSG #chan :\u{3}04hi",
+                Kind::Channel,
+                "#chan",
+                "hi",
             ),
-            (":a!b@c PRIVMSG #chan :\u{3}04hi", Section::Channel, "hi"),
-            (":a!b@c JOIN #chan", Section::Channel, "JOIN #chan"),
-            (":a!b@c QUIT :bye", Section::Channel, "QUIT bye"),
-            (":bot!b@c NOTICE me :queued", Section::User, "queued"),
+            (":a!b@c JOIN #chan", Kind::Channel, "#chan", "JOIN #chan"),
+            (":bot!b@c NOTICE me :queued", Kind::User, "bot", "queued"),
             (
-                ":bot!b@c PRIVMSG me :\u{1}DCC SEND x 1 2 3\u{1}",
-                Section::User,
-                "DCC SEND x 1 2 3",
+                ":bot!b@c PRIVMSG me :\u{1}DCC SEND x\u{1}",
+                Kind::User,
+                "bot",
+                "DCC SEND x",
             ),
         ] {
-            let message: Message = format!("{line}\r\n").parse().unwrap();
-            let entry = LogEntry::new("server", &message);
-            assert_eq!(
-                (entry.section, entry.text.replace(':', "")),
-                (section, text.replace(':', "")),
-                "{line}"
-            );
+            let entry = entry(line).unwrap();
+            assert_eq!((entry.kind, &*entry.name, &*entry.text), (kind, name, text));
         }
+        assert!(entry(":a!b@c QUIT :bye").is_none());
+        assert!(entry(":a!b@c NICK d").is_none());
     }
 }
