@@ -117,9 +117,9 @@ impl DccSend {
         log::debug!("Trying to create file: {}", path.display());
         let target_file = File::create(path).await?;
         let mut writer = BufWriter::new(target_file);
-        stream
-            .write_all(&self.file_size.unwrap().to_be_bytes())
-            .await?;
+        if let Some(file_size) = self.file_size {
+            stream.write_all(&file_size.to_be_bytes()).await?;
+        }
         let mut transferred_bytes = 0;
         loop {
             stream.readable().await?;
@@ -198,6 +198,11 @@ mod tests {
     async fn cut_off_download_fails() {
         assert!(download_from_local_sender(" 10", b"0123456789").await.is_ok());
         assert!(download_from_local_sender(" 10", b"01234").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn download_without_file_size_completes() {
+        assert!(download_from_local_sender("", b"01234").await.is_ok());
     }
 
     #[test]

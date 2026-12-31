@@ -240,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
                                             transferred,
                                             file_size: dcc_send
                                                 .file_size
-                                                .map(|fs| NonZeroUsize::new(fs).unwrap()),
+                                                .and_then(NonZeroUsize::new),
                                             abort_handle: abort_handle.clone()
                                         });
                                     }
