@@ -141,6 +141,9 @@ impl DccSend {
             }
         }
         writer.flush().await?;
+        if let Some(file_size) = self.file_size.filter(|size| transferred_bytes < *size) {
+            bail!("Connection closed after {transferred_bytes} of {file_size} bytes");
+        }
         log::info!("File successfully transferred: {}", self.file_name);
         Ok(())
     }
@@ -162,6 +165,39 @@ mod tests {
         for name in ["../x", "/etc/x", "a/b", "a/", "..", ".", ""] {
             assert!(!is_plain_file_name(name), "{name:?}");
         }
+    }
+
+    async fn download_from_local_sender(size_field: &str, content: &[u8]) -> anyhow::Result<()> {
+        let config = client::data::Config {
+            nickname: Some("tester".into()),
+            server: Some("mock".into()),
+            use_mock_connection: true,
+            ..Default::default()
+        };
+        let client = client::Client::from_config(config).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let file_name = format!("irc-downloader-test-{port}");
+        let offer = format!("\u{1}DCC SEND {file_name} 2130706433 {port}{size_field}\u{1}");
+        let (dcc_send, _progress) = DccSend::from_str(&offer).unwrap();
+        let folder = std::env::temp_dir();
+        let send = async {
+            let (mut stream, _) = listener.accept().await?;
+            stream.write_all(content).await?;
+            stream.shutdown().await?;
+            tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+            anyhow::Ok(())
+        };
+        let download = dcc_send.download(client.sender(), "bot".into(), Ipv4Addr::LOCALHOST, 0, &folder);
+        let (result, _) = tokio::join!(download, send);
+        std::fs::remove_file(folder.join(file_name))?;
+        result
+    }
+
+    #[tokio::test]
+    async fn cut_off_download_fails() {
+        assert!(download_from_local_sender(" 10", b"0123456789").await.is_ok());
+        assert!(download_from_local_sender(" 10", b"01234").await.is_err());
     }
 
     #[test]
