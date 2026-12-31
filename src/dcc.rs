@@ -5,7 +5,7 @@ use regex::Regex;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
 use tokio::fs::File;
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch::{self, Receiver, Sender};
 use tokio::time::{timeout, Duration};
@@ -122,37 +122,59 @@ impl DccSend {
         let path = download_folder.join(&self.file_name);
         log::debug!("Trying to create file: {}", path.display());
         let target_file = File::create(path).await?;
-        let mut writer = BufWriter::new(target_file);
-        if let Some(file_size) = self.file_size {
-            stream.write_all(&file_size.to_be_bytes()).await?;
-        }
+        let mut file = BufWriter::new(target_file);
+        let (mut reader, mut writer) = stream.split();
+        let mut buf = [0; 16384];
         let mut transferred_bytes = 0;
-        loop {
-            stream.readable().await?;
-
-            let mut buf = [0; 16384];
-            match stream.try_read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    transferred_bytes += n;
-                    writer.write_all(&buf[0..n]).await?;
+        let mut reported_bytes = 0;
+        let mut unsent_report = Vec::new();
+        let mut can_report = true;
+        while self.file_size.is_none_or(|size| transferred_bytes < size) {
+            if unsent_report.is_empty() && reported_bytes != transferred_bytes {
+                unsent_report.extend(progress_report(transferred_bytes));
+                reported_bytes = transferred_bytes;
+            }
+            // Some senders never read reports, so sending one must not hold up receiving.
+            tokio::select! {
+                received = reader.read(&mut buf) => {
+                    let received = received?;
+                    if received == 0 {
+                        break;
+                    }
+                    file.write_all(&buf[..received]).await?;
+                    transferred_bytes += received;
                     self.progress_sender
                         .send(DownloadProgress { transferred_bytes })
                         .ok();
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    continue;
+                sent = writer.write(&unsent_report), if can_report && !unsent_report.is_empty() => {
+                    match sent {
+                        Ok(sent) => drop(unsent_report.drain(..sent)),
+                        Err(_) => can_report = false,
+                    }
                 }
-                Err(e) => bail!(e),
             }
         }
-        writer.flush().await?;
+        file.flush().await?;
+        if can_report {
+            if reported_bytes != transferred_bytes {
+                unsent_report.extend(progress_report(transferred_bytes));
+            }
+            // The file is already saved, so a failed last report does not matter.
+            let last_report = writer.write_all(&unsent_report);
+            timeout(Duration::from_secs(5), last_report).await.ok();
+        }
         if let Some(file_size) = self.file_size.filter(|size| transferred_bytes < *size) {
             bail!("Connection closed after {transferred_bytes} of {file_size} bytes");
         }
         log::info!("File successfully transferred: {}", self.file_name);
         Ok(())
     }
+}
+
+/// DCC reports have only 4 bytes, so the total starts again from 0 every 4 GiB.
+fn progress_report(transferred_bytes: usize) -> [u8; 4] {
+    (transferred_bytes as u32).to_be_bytes()
 }
 
 /// The sender chooses the name, so it must not be able to leave the download folder.
@@ -173,7 +195,10 @@ mod tests {
         }
     }
 
-    async fn download_from_local_sender(size_field: &str, content: &[u8]) -> anyhow::Result<()> {
+    async fn download_from(
+        size_field: &str,
+        sender: impl AsyncFnOnce(TcpStream) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let config = client::data::Config {
             nickname: Some("tester".into()),
             server: Some("mock".into()),
@@ -188,11 +213,8 @@ mod tests {
         let (dcc_send, _progress) = DccSend::from_str(&offer).unwrap();
         let folder = std::env::temp_dir();
         let send = async {
-            let (mut stream, _) = listener.accept().await?;
-            stream.write_all(content).await?;
-            stream.shutdown().await?;
-            tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-            anyhow::Ok(())
+            let (stream, _) = listener.accept().await?;
+            sender(stream).await
         };
         let download = dcc_send.download(
             client.sender(),
@@ -201,9 +223,56 @@ mod tests {
             0,
             &folder,
         );
-        let (result, _) = tokio::join!(download, send);
+        let (result, sent) = tokio::join!(download, send);
         std::fs::remove_file(folder.join(file_name))?;
+        sent?;
         result
+    }
+
+    async fn download_from_local_sender(size_field: &str, content: &[u8]) -> anyhow::Result<()> {
+        download_from(size_field, async |mut stream| {
+            stream.write_all(content).await?;
+            stream.shutdown().await?;
+            tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn sender_that_waits_for_reports_can_finish() {
+        let result = download_from(" 100000", async |mut stream| {
+            for sent in [40000, 80000, 100000] {
+                let chunk = if sent == 100000 { 20000 } else { 40000 };
+                stream.write_all(&vec![1; chunk]).await?;
+                while stream.read_u32().await? != sent {}
+            }
+            Ok(())
+        });
+        timeout(Duration::from_secs(5), result)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sender_that_ignores_reports_can_finish() {
+        let result = download_from(" 100000", async |mut stream| {
+            for _ in 0..10 {
+                stream.write_all(&[1; 10000]).await?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        });
+        timeout(Duration::from_secs(5), result)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn progress_reports_wrap_at_4_gib() {
+        assert_eq!(progress_report(0x1_0000_0002), [0, 0, 0, 2]);
     }
 
     #[tokio::test]
