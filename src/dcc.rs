@@ -78,6 +78,9 @@ impl DccSend {
         port: u16,
         download_folder: &Path,
     ) -> anyhow::Result<()> {
+        if !is_plain_file_name(&self.file_name) {
+            bail!("Unsafe file name");
+        }
         log::info!("Starting to download {}", self.file_name);
         let mut stream = if self.is_passive() {
             log::info!("Initiating passive download");
@@ -143,9 +146,23 @@ impl DccSend {
     }
 }
 
+/// The sender chooses the name, so it must not be able to leave the download folder.
+fn is_plain_file_name(name: &str) -> bool {
+    Path::new(name).file_name() == Some(name.as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_with_paths_are_rejected() {
+        assert!(is_plain_file_name("Some.file-name.mkv"));
+        assert!(is_plain_file_name("..hidden.mkv"));
+        for name in ["../x", "/etc/x", "a/b", "a/", "..", ".", ""] {
+            assert!(!is_plain_file_name(name), "{name:?}");
+        }
+    }
 
     #[test]
     fn dcc_send_passive1() {
