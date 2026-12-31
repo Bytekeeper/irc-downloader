@@ -1,7 +1,9 @@
 mod dcc;
+mod log_entry;
 mod server;
 
 use crate::dcc::DccSend;
+use crate::log_entry::LogEntry;
 use crate::server::{ServerConfig, ServerConnection, ServerId};
 use anyhow::Context;
 use axum::{
@@ -34,9 +36,9 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc};
 use tokio::time::{Duration, Instant};
-use tokio_stream::{wrappers::WatchStream, StreamExt};
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 lazy_static! {
     pub static ref REX_SEARCH: Regex = Regex::new(
@@ -157,12 +159,6 @@ fn without_padding(size: &str) -> String {
     }
 }
 
-#[derive(Serialize, Clone)]
-pub struct MessageDto {
-    pub prefix: String,
-    pub message: String,
-}
-
 #[derive(Serialize, Default, Clone)]
 pub struct Search {
     results: Vec<SearchResult>,
@@ -170,7 +166,7 @@ pub struct Search {
 
 pub struct App {
     search: Mutex<Search>,
-    message_receiver: watch::Receiver<Message>,
+    log: broadcast::Sender<LogEntry>,
     myip: Ipv4Addr,
     servers: DashMap<String, ServerConnection>,
     download_id: AtomicUsize,
@@ -224,7 +220,6 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("Could not open web port {web_port}"))?;
 
-    let (tx, message_receiver) = watch::channel(Message::new(None, "DIE", vec![])?);
     let myip: std::net::Ipv4Addr = reqwest::get("https://api.ipify.org/")
         .await?
         .text()
@@ -245,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let app_state = Arc::new(App {
         search: Default::default(),
-        message_receiver,
+        log: broadcast::channel(1000).0,
         myip,
         servers,
         download_id: AtomicUsize::new(0),
@@ -264,7 +259,8 @@ async fn main() -> anyhow::Result<()> {
     drop(message_sender);
 
     while let Some((server_id, message)) = messages.recv().await {
-        tx.send(message.clone())?;
+        // Fails only while no page is open.
+        app_state.log.send(LogEntry::new(&server_id, &message)).ok();
         match message.command {
             Command::PRIVMSG(channel, msg) => {
                 if !channel.starts_with('#') {
@@ -477,22 +473,12 @@ async fn search(
 async fn sse_handler(
     State(app_state): State<Arc<App>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    // A `Stream` that repeats an event every second
-    // let stream = stream::repeat_with(|| Event::default().event("update").data("hi!"))
-    //     .map(Ok)
-    //     .throttle(Duration::from_secs(1));
-    let message_receiver = app_state.message_receiver.clone();
-    let stream = WatchStream::from_changes(message_receiver)
-        .map(|msg| {
+    let stream = BroadcastStream::new(app_state.log.subscribe())
+        .filter_map(Result::ok)
+        .map(|entry| {
             Event::default()
                 .event("irc-message")
-                .json_data(MessageDto {
-                    prefix: msg
-                        .prefix
-                        .map(|p| format!("{:?}", p))
-                        .unwrap_or_else(|| "".to_string()),
-                    message: format!("{:?}", msg.command),
-                })
+                .json_data(entry)
                 .expect("Could not serialize message")
         })
         .map(Ok);
