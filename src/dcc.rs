@@ -2,6 +2,7 @@ use anyhow::bail;
 use irc::client;
 use lazy_static::lazy_static;
 use regex::Regex;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
 use tokio::fs::File;
@@ -137,7 +138,12 @@ impl DccSend {
             // Some senders never read reports, so sending one must not hold up receiving.
             tokio::select! {
                 received = reader.read(&mut buf) => {
-                    let received = received?;
+                    let received = match received {
+                        // Senders that close without reading our reports cause a reset.
+                        // Without a file size, that is as good as a normal end.
+                        Err(error) if self.file_size.is_none() && error.kind() == ErrorKind::ConnectionReset => 0,
+                        received => received?,
+                    };
                     if received == 0 {
                         break;
                     }
@@ -259,6 +265,21 @@ mod tests {
     async fn sender_that_ignores_reports_can_finish() {
         let result = download_from(" 100000", async |mut stream| {
             for _ in 0..10 {
+                stream.write_all(&[1; 10000]).await?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        });
+        timeout(Duration::from_secs(5), result)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reset_without_file_size_is_the_end() {
+        let result = download_from("", async |mut stream| {
+            for _ in 0..5 {
                 stream.write_all(&[1; 10000]).await?;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
