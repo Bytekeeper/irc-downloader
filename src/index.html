@@ -19,6 +19,7 @@
   button.danger { background: #7f1d1d; }
   button:hover { background: #1d4ed8; }
   .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
+  .details { color: #94a3b8; white-space: nowrap; }
   .nick { background: #b45309; }
   .server { background: #c2410c; }
   .ok { background: #15803d; }
@@ -124,11 +125,15 @@
       });
       updateDownloads();
     };
+    const details = [];
+    if (result.size) details.push(result.size);
+    if (result.gets !== null) details.push(`${result.gets} gets`);
     return element("li", "",
       button("Download", "", request),
       element("span", "tag server", result.server),
       element("span", "tag nick", result.nick),
-      result.fileName);
+      result.fileName, " ",
+      element("span", "details", details.join(" · ")));
   }
 
   byId("search").addEventListener("submit", async (event) => {

@@ -40,7 +40,7 @@ use tokio_stream::{wrappers::WatchStream, StreamExt};
 
 lazy_static! {
     pub static ref REX_SEARCH: Regex = Regex::new(
-        r"(?P<filename>[[:word:][:punct:]]+)\s+(?:.\s+)+(?i)/msg\s+(?P<nick>[^\s]+)\s+(?P<command>xdcc\s+send\s+#?\d+)"
+        r"(?:(?P<gets>\d+)(?i:x)\W*\s\W*)?(?:(?P<size>\d[\d.,]*\s?(?i:[KMGT]i?B?))\W*\s\W*)?(?P<filename>[[:word:][:punct:]]+)\s+(?:.\s+)+(?i)/msg\s+(?P<nick>[^\s]+)\s+(?P<command>xdcc\s+send\s+#?\d+)"
     )
     .expect("Valid regex");
 }
@@ -129,6 +129,32 @@ pub struct SearchResult {
     pub file_name: String,
     pub nick: String,
     pub command: String,
+    /// How often the file was downloaded from this sender.
+    pub gets: Option<u32>,
+    pub size: Option<String>,
+}
+
+fn parse_search_result(server: ServerId, notice: &str) -> Option<SearchResult> {
+    let captures = REX_SEARCH.captures(notice)?;
+    let text = |name| captures.name(name).map(|m| m.as_str().to_string());
+    Some(SearchResult {
+        server,
+        file_name: text("filename")?,
+        nick: text("nick")?,
+        command: text("command")?,
+        gets: text("gets").and_then(|gets| gets.parse().ok()),
+        size: text("size").map(|size| without_padding(&size)),
+    })
+}
+
+/// Some bots pad sizes with zeros, like "001.7G".
+fn without_padding(size: &str) -> String {
+    let trimmed = size.trim_start_matches('0');
+    if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+        trimmed.to_string()
+    } else {
+        format!("0{trimmed}")
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -313,21 +339,8 @@ async fn main() -> anyhow::Result<()> {
             }
             Command::NOTICE(_, notice) => {
                 let notice = notice.strip_formatting();
-                if let Some(captures) = REX_SEARCH.captures(&notice) {
-                    if let (Some(file_name), Some(nick), Some(command)) = (
-                        captures.name("filename"),
-                        captures.name("nick"),
-                        captures.name("command"),
-                    ) {
-                        app_state.search.lock().unwrap().results.push(SearchResult {
-                            server: server_id,
-                            file_name: file_name.as_str().to_string(),
-                            nick: nick.as_str().to_string(),
-                            command: command.as_str().to_string(),
-                        });
-                    } else {
-                        eprintln!("capture error {:?} - {:?}", message.prefix, notice);
-                    }
+                if let Some(result) = parse_search_result(server_id, &notice) {
+                    app_state.search.lock().unwrap().results.push(result);
                 }
             }
             Command::Response(Response::ERR_NOSUCHNICK, args) => {
@@ -492,22 +505,40 @@ mod test {
     use super::*;
     use irc::proto::FormattedStringExt;
 
+    fn parse(notice: &str) -> (String, String, String, Option<u32>, Option<String>) {
+        let r = parse_search_result("server".into(), notice).unwrap();
+        (r.file_name, r.nick, r.command, r.gets, r.size)
+    }
+
+    #[test]
+    fn search_result_with_missing_gets_or_size() {
+        for (start, gets, size) in [
+            ("", None, None),
+            ("12x | ", Some(12), None),
+            ("[000.5M] ", None, Some("0.5M".to_string())),
+        ] {
+            let (file_name, _, _, found_gets, found_size) =
+                parse(&format!("{start}300M.2x.mkv | /msg bot xdcc send #1"));
+            assert_eq!(file_name, "300M.2x.mkv");
+            assert_eq!((found_gets, found_size), (gets, size));
+        }
+    }
+
     #[test]
     fn search_result1() {
         let input = "\u{3}00,01\u{2}058\u{3}15\u{2})\u{3}10  10x\u{3}04\u{2} |\u{3}10\u{2} 7.5G\u{3}04\u{2} |\u{3}10\u{2} Something.Something-I-dont-really-know.2022.German.DTS.DL.720p.BluRay.x264-JJ.mkv\u{3}04\u{2} |\u{3}09\u{2} /MSG [AA]-DEMO|EU|S|DOESNOTEXIST XDCC SEND 90 \u{3}04\u{2}|\u{2}\u{3}00 Used: 11.53% 29/15 avg: 1.71TiB/s (113328s ago)\u{3}04 ".strip_formatting();
 
-        let capture = REX_SEARCH.captures(&input).unwrap();
-        itertools::assert_equal(
-            capture.iter().skip(1).flatten().map(|i| i.as_str()),
-            [
-                "Something.Something-I-dont-really-know.2022.German.DTS.DL.720p.BluRay.x264-JJ.mkv",
-                "[AA]-DEMO|EU|S|DOESNOTEXIST",
-                "XDCC SEND 90",
-            ],
+        assert_eq!(
+            parse(&input),
+            (
+                "Something.Something-I-dont-really-know.2022.German.DTS.DL.720p.BluRay.x264-JJ.mkv"
+                    .into(),
+                "[AA]-DEMO|EU|S|DOESNOTEXIST".into(),
+                "XDCC SEND 90".into(),
+                Some(10),
+                Some("7.5G".into()),
+            )
         );
-        assert!(capture.name("filename").is_some());
-        assert!(capture.name("nick").is_some());
-        assert!(capture.name("command").is_some());
     }
 
     #[test]
@@ -515,18 +546,16 @@ mod test {
         let input = "\u{3}03(\u{3} 0x \u{3}03[\u{3}001.7G\u{3}03]\u{2} I-cant-believe-this.S01E07.1080p.HEVC.x265-noooaa.mkv \u{2}) (\u{3} /msg IDONOTCAREWHATYOURNAMEIS xdcc send #13384 \u{3}03) (\u{3} Used:\u{3}03 1/10 \u{3}Avg: \u{3}991034.62MB/s )".strip_formatting();
         eprintln!("{}", input);
 
-        let capture = REX_SEARCH.captures(&input).unwrap();
-        itertools::assert_equal(
-            capture.iter().skip(1).flatten().map(|i| i.as_str()),
-            [
-                "I-cant-believe-this.S01E07.1080p.HEVC.x265-noooaa.mkv",
-                "IDONOTCAREWHATYOURNAMEIS",
-                "xdcc send #13384",
-            ],
+        assert_eq!(
+            parse(&input),
+            (
+                "I-cant-believe-this.S01E07.1080p.HEVC.x265-noooaa.mkv".into(),
+                "IDONOTCAREWHATYOURNAMEIS".into(),
+                "xdcc send #13384".into(),
+                Some(0),
+                Some("1.7G".into()),
+            )
         );
-        assert!(capture.name("filename").is_some());
-        assert!(capture.name("nick").is_some());
-        assert!(capture.name("command").is_some());
     }
 }
 
