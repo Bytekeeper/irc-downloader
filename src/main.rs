@@ -3,7 +3,7 @@ mod log_entry;
 mod server;
 
 use crate::dcc::DccSend;
-use crate::log_entry::LogEntry;
+use crate::log_entry::{Log, LogEntry};
 use crate::server::{ServerConfig, ServerConnection, ServerId};
 use anyhow::Context;
 use axum::{
@@ -36,7 +36,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
@@ -166,7 +166,7 @@ pub struct Search {
 
 pub struct App {
     search: Mutex<Search>,
-    log: broadcast::Sender<LogEntry>,
+    log: Log,
     myip: Ipv4Addr,
     servers: DashMap<String, ServerConnection>,
     download_id: AtomicUsize,
@@ -240,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let app_state = Arc::new(App {
         search: Default::default(),
-        log: broadcast::channel(1000).0,
+        log: Log::new(),
         myip,
         servers,
         download_id: AtomicUsize::new(0),
@@ -259,8 +259,7 @@ async fn main() -> anyhow::Result<()> {
     drop(message_sender);
 
     while let Some((server_id, message)) = messages.recv().await {
-        // Fails only while no page is open.
-        app_state.log.send(LogEntry::new(&server_id, &message)).ok();
+        app_state.log.add(LogEntry::new(&server_id, &message));
         match message.command {
             Command::PRIVMSG(channel, msg) => {
                 if !channel.starts_with('#') {
@@ -473,8 +472,9 @@ async fn search(
 async fn sse_handler(
     State(app_state): State<Arc<App>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    let stream = BroadcastStream::new(app_state.log.subscribe())
-        .filter_map(Result::ok)
+    let (history, live) = app_state.log.subscribe();
+    let stream = tokio_stream::iter(history)
+        .chain(BroadcastStream::new(live).filter_map(Result::ok))
         .map(|entry| {
             Event::default()
                 .event("irc-message")

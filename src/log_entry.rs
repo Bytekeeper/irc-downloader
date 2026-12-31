@@ -1,5 +1,10 @@
 use irc::proto::{Command, FormattedStringExt, Message, Prefix};
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use tokio::sync::broadcast;
+
+const HISTORY_PER_SECTION: usize = 100;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -16,6 +21,38 @@ pub struct LogEntry {
     pub channel: Option<String>,
     pub nick: Option<String>,
     pub text: String,
+}
+
+pub struct Log {
+    history: Mutex<[VecDeque<LogEntry>; 3]>,
+    live: broadcast::Sender<LogEntry>,
+}
+
+impl Log {
+    pub fn new() -> Self {
+        Self {
+            history: Default::default(),
+            live: broadcast::channel(1000).0,
+        }
+    }
+
+    pub fn add(&self, entry: LogEntry) {
+        let mut history = self.history.lock().unwrap();
+        let section = &mut history[entry.section as usize];
+        if section.len() == HISTORY_PER_SECTION {
+            section.pop_front();
+        }
+        section.push_back(entry.clone());
+        // Sent under the lock, so that no entry is lost or doubled for a new subscriber.
+        // Fails only while no page is open.
+        self.live.send(entry).ok();
+    }
+
+    pub fn subscribe(&self) -> (Vec<LogEntry>, broadcast::Receiver<LogEntry>) {
+        let history = self.history.lock().unwrap();
+        let entries = history.iter().flatten().cloned().collect();
+        (entries, self.live.subscribe())
+    }
 }
 
 impl LogEntry {
@@ -75,6 +112,27 @@ fn text(command: &Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_subscribers_get_the_latest_history_then_live_entries() {
+        let log = Log::new();
+        let add = |line: &str| {
+            let message: Message = format!("{line}\r\n").parse().unwrap();
+            log.add(LogEntry::new("server", &message));
+        };
+        add(":bot!b@c NOTICE me :queued");
+        for i in 0..=HISTORY_PER_SECTION {
+            add(&format!(":a!b@c PRIVMSG #chan :{i}"));
+        }
+        let (history, mut live) = log.subscribe();
+        add(":a!b@c PRIVMSG #chan :live");
+
+        let texts: Vec<_> = history.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(texts.len(), HISTORY_PER_SECTION + 1);
+        assert_eq!((texts[0], texts[99], texts[100]), ("1", "100", "queued"));
+        assert_eq!(live.try_recv().unwrap().text, "live");
+        assert!(live.try_recv().is_err());
+    }
 
     #[test]
     fn messages_are_sorted_into_sections() {
