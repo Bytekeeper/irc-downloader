@@ -1,0 +1,107 @@
+import json
+import sys
+from urllib.parse import parse_qsl, urlencode
+from urllib.request import Request, urlopen
+
+import xbmc
+import xbmcaddon
+import xbmcgui
+import xbmcplugin
+
+NAME = "IRC Downloader"
+LISTS = {"streaming": "Streaming", "cinema": "In cinemas"}
+POSTERS = "https://image.tmdb.org/t/p/w342"
+# The app itself waits up to 5 seconds for search results.
+TIMEOUT = 15
+
+PLUGIN_URL = sys.argv[0]
+HANDLE = int(sys.argv[1])
+
+
+def call_app(path, body=None):
+    settings = xbmcaddon.Addon().getSettings()
+    url = f"http://{settings.getString('address')}:{settings.getInt('port')}{path}"
+    data = None if body is None else json.dumps(body).encode()
+    request = Request(url, data, {"Content-Type": "application/json"})
+    with urlopen(request, timeout=TIMEOUT) as response:
+        return response.read()
+
+
+def notify(text, icon=xbmcgui.NOTIFICATION_INFO):
+    xbmcgui.Dialog().notification(NAME, text, icon)
+
+
+def add_item(item, is_folder, **parameters):
+    url = f"{PLUGIN_URL}?{urlencode(parameters)}"
+    xbmcplugin.addDirectoryItem(HANDLE, url, item, is_folder)
+
+
+def show_lists():
+    for key, label in LISTS.items():
+        add_item(xbmcgui.ListItem(label), True, list=key)
+
+
+def show_titles(key):
+    hot = json.loads(call_app("/hot"))
+    if hot is None:
+        notify("The app has not loaded its hot list")
+        return
+    xbmcplugin.setPluginCategory(HANDLE, LISTS[key])
+    xbmcplugin.setContent(HANDLE, "movies")
+    # Keeps the order by popularity, and our labels with the year.
+    xbmcplugin.addSortMethod(HANDLE, xbmcplugin.SORT_METHOD_UNSORTED, labelMask="%L")
+    for title in hot[key]:
+        name, year = title["title"], title["year"]
+        item = xbmcgui.ListItem(f"{name} ({year})" if year else name)
+        info = item.getVideoInfoTag()
+        info.setTitle(name)
+        info.setPlot(title["description"] or "")
+        if year:
+            info.setYear(int(year))
+        if title["rating"] is not None:
+            info.setRating(title["rating"])
+        if title["poster"]:
+            poster = POSTERS + title["poster"]
+            item.setArt({"poster": poster, "thumb": poster})
+        add_item(item, True, search=name)
+
+
+def show_results(query):
+    answer = json.loads(call_app("/search?" + urlencode({"query": query})))
+    xbmcplugin.setPluginCategory(HANDLE, query)
+    for refusal in answer["refusals"]:
+        notify(f"{refusal['channel']}: {refusal['reason']}", xbmcgui.NOTIFICATION_WARNING)
+    if not answer["results"]:
+        notify(f"No results for {query}")
+    for result in answer["results"]:
+        details = [result["size"], result["nick"]]
+        item = xbmcgui.ListItem(" · ".join([result["fileName"], *filter(None, details)]))
+        add_item(item, False, download=json.dumps(result))
+
+
+def download(result):
+    if xbmcgui.Dialog().yesno(NAME, f"Download {result['fileName']}?"):
+        call_app("/download", result)
+        notify(f"Requested {result['fileName']}")
+
+
+def main():
+    parameters = dict(parse_qsl(sys.argv[2].lstrip("?")))
+    try:
+        if "download" in parameters:
+            download(json.loads(parameters["download"]))
+            return
+        if "search" in parameters:
+            show_results(parameters["search"])
+        elif "list" in parameters:
+            show_titles(parameters["list"])
+        else:
+            show_lists()
+        xbmcplugin.endOfDirectory(HANDLE)
+    except OSError as error:
+        xbmc.log(f"{NAME}: {error}", xbmc.LOGERROR)
+        notify("Could not reach the app", xbmcgui.NOTIFICATION_ERROR)
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+
+
+main()

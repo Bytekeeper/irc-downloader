@@ -1,0 +1,16 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en_gb\n"
+
+msgctxt "#30000"
+msgid "Connection"
+msgstr ""
+
+msgctxt "#30001"
+msgid "Address of the IRC downloader"
+msgstr ""
+
+msgctxt "#30002"
+msgid "Web port of the IRC downloader"
+msgstr ""

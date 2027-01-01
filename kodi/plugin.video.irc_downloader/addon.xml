@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="plugin.video.irc_downloader" name="IRC Downloader" version="0.1.0" provider-name="irc_downloader">
+  <requires>
+    <!-- Comes with Kodi 20. -->
+    <import addon="xbmc.python" version="3.0.1"/>
+  </requires>
+  <extension point="xbmc.python.pluginsource" library="main.py">
+    <provides>video</provides>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Search for popular films and series with the IRC downloader</summary>
+    <description lang="en_GB">Shows the popular streaming and cinema titles of the IRC downloader and searches for them. Set its address in the add-on settings. This product uses the TMDB API but is not endorsed or certified by TMDB.</description>
+    <platform>all</platform>
+  </extension>
+</addon>
