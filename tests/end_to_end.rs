@@ -206,7 +206,8 @@ async fn hot_list_is_shown_without_the_token() {
         program.json("/hot").await["cinema"][0]["title"] == "Film"
     })
     .await;
-    assert_eq!(tmdb.count("Bearer secret-token"), 3);
+    assert_eq!(tmdb.count("Bearer secret-token"), 6);
+    assert_eq!(tmdb.count("page=2"), 3);
     for path in ["/", "/hot"] {
         assert!(!program.text(path).await.unwrap().contains("secret-token"));
     }

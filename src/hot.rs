@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
-const TITLES_PER_LIST: usize = 10;
+const TITLES_PER_LIST: usize = 30;
+/// TMDB always sends 20 titles per page.
+const PAGES: usize = TITLES_PER_LIST.div_ceil(20);
 const REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
 
@@ -87,17 +89,22 @@ async fn fetch(config: &TmdbConfig) -> reqwest::Result<HotLists> {
         .timeout(Duration::from_secs(30))
         .build()?;
     let get = async |path: &str, filter: &[(&str, &str)]| {
-        let page: Page = client
-            .get(format!("{}/{path}", config.url))
-            .bearer_auth(&config.token)
-            .query(&[("language", &config.language)])
-            .query(filter)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        reqwest::Result::Ok(page.results)
+        let mut entries = Vec::new();
+        for number in 1..=PAGES {
+            let page: Page = client
+                .get(format!("{}/{path}", config.url))
+                .bearer_auth(&config.token)
+                .query(&[("language", &config.language)])
+                .query(&[("page", number)])
+                .query(filter)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            entries.extend(page.results);
+        }
+        reqwest::Result::Ok(entries)
     };
     let on_subscription = [
         ("watch_region", config.region.as_str()),
