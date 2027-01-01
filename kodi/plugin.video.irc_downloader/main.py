@@ -32,12 +32,16 @@ def notify(text, icon=xbmcgui.NOTIFICATION_INFO):
     xbmcgui.Dialog().notification(NAME, text, icon)
 
 
+def plugin_url(**parameters):
+    return f"{PLUGIN_URL}?{urlencode(parameters)}"
+
+
 def add_item(item, is_folder, **parameters):
-    url = f"{PLUGIN_URL}?{urlencode(parameters)}"
-    xbmcplugin.addDirectoryItem(HANDLE, url, item, is_folder)
+    xbmcplugin.addDirectoryItem(HANDLE, plugin_url(**parameters), item, is_folder)
 
 
 def show_lists():
+    add_item(xbmcgui.ListItem("Search"), False, ask="query")
     for key, label in LISTS.items():
         add_item(xbmcgui.ListItem(label), True, list=key)
     add_item(xbmcgui.ListItem("Downloads"), True, downloads="all")
@@ -66,6 +70,13 @@ def show_titles(key):
             poster = POSTERS + title["poster"]
             item.setArt({"poster": poster, "thumb": poster})
         add_item(item, True, search=name)
+
+
+def ask_for_search():
+    query = xbmcgui.Dialog().input("Search").strip()
+    if query:
+        # As a page of its own, so that going back does not open the keyboard again.
+        xbmc.executebuiltin(f"Container.Update({plugin_url(search=query)})")
 
 
 def show_results(query):
@@ -119,6 +130,9 @@ def main():
     parameters = dict(parse_qsl(sys.argv[2].lstrip("?")))
     try:
         if "nothing" in parameters:
+            return
+        if "ask" in parameters:
+            ask_for_search()
             return
         if "downloads" in parameters:
             show_downloads()
