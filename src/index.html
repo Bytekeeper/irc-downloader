@@ -44,7 +44,8 @@
   <section id="commands" hidden>
     <h1>Channel commands</h1>
     <ul id="command-list"></ul>
-    <p class="credit">Answers appear in the log.</p>
+    <p class="credit">Ranked lists appear below, all other answers in the log.</p>
+    <div id="rankings"></div>
   </section>
   <section id="hot" hidden>
     <h1>What's hot</h1>
@@ -221,6 +222,29 @@
   updateHot();
   setInterval(updateHot, 60000);
 
+  const rankings = new Map();
+
+  // Bots answer commands like "!top" with lines such as "[2] some.file.mkv (9.3G) (7714x)".
+  function addToRanking({ kind, server, name, text }) {
+    const match = kind === "user" && text.match(/\[\s*(\d+)\]\s+(\S+)\s+\(([\d.,]+\s?[KMGT]i?B?)\)\s+\((\d+)x\)/i);
+    if (!match) return;
+    const [, rank, fileName, size, gets] = match;
+    const key = `${server} ${name}`;
+    if (!rankings.has(key)) {
+      const list = element("ol", "");
+      const section = element("div", "",
+        element("h2", "", name, " ", element("span", "tag server", server)), list);
+      byId("rankings").append(section);
+      rankings.set(key, list);
+    }
+    const list = rankings.get(key);
+    // A bot sends each list in order, so a rank that does not increase starts the next list.
+    if (list.lastChild && Number(rank) <= list.lastChild.value) list.replaceChildren();
+    const row = element("li", "", fileName, " ", element("span", "details", `${size} · ${gets} gets`));
+    row.value = rank;
+    list.append(row);
+  }
+
   const logSections = new Map();
 
   function logSection({ kind, server, name }) {
@@ -243,9 +267,12 @@
   // The server sends its history on every connect, also when the browser reconnects by itself.
   events.addEventListener("open", () => {
     for (const list of logSections.values()) list.replaceChildren();
+    byId("rankings").replaceChildren();
+    rankings.clear();
   });
   events.addEventListener("irc-message", (event) => {
     const entry = JSON.parse(event.data);
+    addToRanking(entry);
     const list = logSection(entry);
     const row = element("li", "");
     if (entry.nick) row.append(element("span", "tag nick", entry.nick));
