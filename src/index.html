@@ -257,9 +257,8 @@
     if (year) details.push(year);
     if (rating !== null) details.push(`★ ${rating.toFixed(1)}`);
     const text = element("div", "", title, " ", element("span", "details", details.join(" · ")));
-    const dlbutton = button("Search", "", () => search(title));
+    text.append(button("Search", "", () => search(title)));
     if (description) {
-      text.append(dlbutton)
       const paragraph = element("p", "description", description);
       paragraph.addEventListener("click", () => paragraph.classList.toggle("open"));
       text.append(paragraph);
