@@ -61,11 +61,14 @@ def show_titles(key):
         item = xbmcgui.ListItem(f"{name} ({year})" if year else name)
         info = item.getVideoInfoTag()
         info.setTitle(name)
-        info.setPlot(title["description"] or "")
         if year:
             info.setYear(int(year))
+        plot = title["description"] or ""
         if title["rating"] is not None:
             info.setRating(title["rating"])
+            # Most views show the description but not the rating.
+            plot = f"★ {title['rating']:.1f}\n{plot}"
+        info.setPlot(plot)
         if title["poster"]:
             poster = POSTERS + title["poster"]
             item.setArt({"poster": poster, "thumb": poster})
