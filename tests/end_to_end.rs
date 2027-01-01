@@ -30,7 +30,12 @@ async fn search_download_and_abort() {
         _ => vec![],
     })
     .await;
-    let program = Program::start("download", free_port().await, &[irc.port], "");
+    let program = Program::start(
+        "download",
+        free_port().await,
+        &[irc.port],
+        "finished_folder = \"finished\"\n",
+    );
     eventually("channel joined", async || irc.count("JOIN #test") == 1).await;
     eventually("page is up", async || {
         program
@@ -53,8 +58,22 @@ async fn search_download_and_abort() {
         program.download("good.mkv").await.is_none()
     })
     .await;
-    let saved = std::fs::read(program.folder.join("downloads/good.mkv")).unwrap();
-    assert!(saved == content());
+    let finished = program.folder.join("finished/good.mkv");
+    assert!(std::fs::read(&finished).unwrap() == content());
+    assert!(!program.folder.join("downloads/good.mkv").exists());
+
+    std::fs::write(&finished, "older file").unwrap();
+    program.request("bot", "good.mkv").await;
+    eventually("existing file is reported", async || {
+        program.download("good.mkv").await.is_some_and(|d| {
+            d["status"]["Failed"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("already exists"))
+        })
+    })
+    .await;
+    assert_eq!(std::fs::read(&finished).unwrap(), b"older file");
+    assert!(program.folder.join("downloads/good.mkv").exists());
 
     program.request("bot", "slow.mkv").await;
     eventually("slow download runs", async || {

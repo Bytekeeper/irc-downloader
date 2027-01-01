@@ -134,7 +134,7 @@ impl Program {
         std::fs::remove_dir_all(&folder).ok();
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = format!(
-            "web_port = {web_port}\nport = 0\ndownload_folder = \"downloads\"\npublic_ip = \"127.0.0.1\"\n"
+            "web_port = {web_port}\nport = 0\ndownload_folder = \"downloads\"\npublic_ip = \"127.0.0.1\"\n{extra_config}"
         );
         for (name, port) in ["localhost", "127.0.0.1"].iter().zip(irc_ports) {
             config += &format!(
@@ -142,7 +142,7 @@ impl Program {
                  [servers.config]\nserver = \"{name}\"\nport = {port}\nnickname = \"tester\"\nuse_tls = false\n"
             );
         }
-        std::fs::write(folder.join("config.toml"), config + extra_config).unwrap();
+        std::fs::write(folder.join("config.toml"), config).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_irc_downloader"))
             .current_dir(&folder)
             .stdout(Stdio::null())

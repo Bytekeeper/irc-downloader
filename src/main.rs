@@ -7,7 +7,7 @@ use crate::dcc::DccSend;
 use crate::hot::{HotLists, TmdbConfig};
 use crate::log_entry::{Log, LogEntry};
 use crate::server::{ServerConfig, ServerConnection, ServerId};
-use anyhow::Context;
+use anyhow::{bail, Context};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -30,13 +30,15 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
 };
+use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant};
@@ -53,6 +55,8 @@ lazy_static! {
 pub struct Configuration {
     servers: Vec<ServerConfig>,
     download_folder: PathBuf,
+    /// Finished files stay in the download folder if missing.
+    finished_folder: Option<PathBuf>,
     port: u16,
     #[serde(default = "default_web_port")]
     web_port: u16,
@@ -326,6 +330,7 @@ async fn main() -> anyhow::Result<()> {
                         };
                         let app_state = app_state.clone();
                         let download_folder = configuration.download_folder.clone();
+                        let finished_folder = configuration.finished_folder.clone();
                         tokio::spawn(async move {
                             let sender = app_state.server(&server_id).client.sender();
                             let download = dcc_send.download(
@@ -347,8 +352,17 @@ async fn main() -> anyhow::Result<()> {
                                                 app_state.set_status(&server_id, download_id, DownloadStatus::Failed(error.to_string()));
                                             }
                                             Ok(Ok(())) => {
-                                                app_state.server(&server_id)
-                                                    .completed(&download_id);
+                                                let moved = match &finished_folder {
+                                                    Some(folder) => move_file(&dcc_send.file_name, &download_folder, folder).await,
+                                                    None => Ok(()),
+                                                };
+                                                match moved {
+                                                    Ok(()) => app_state.server(&server_id).completed(&download_id),
+                                                    Err(error) => {
+                                                        log::warn!("Could not move {}: {:#}", dcc_send.file_name, error);
+                                                        app_state.set_status(&server_id, download_id, DownloadStatus::Failed(format!("Downloaded, but not moved: {error:#}")));
+                                                    }
+                                                }
                                             }
                                         }
                                         break;
@@ -424,6 +438,25 @@ async fn main() -> anyhow::Result<()> {
             }
             _ => eprintln!("{:?}", message),
         }
+    }
+    Ok(())
+}
+
+async fn move_file(name: &str, from: &FilePath, to: &FilePath) -> anyhow::Result<()> {
+    let (source, target) = (from.join(name), to.join(name));
+    fs::create_dir_all(to).await?;
+    if fs::try_exists(&target).await? {
+        bail!("{} already exists", target.display());
+    }
+    match fs::rename(&source, &target).await {
+        Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+            // Nobody should mistake a half-copied file for a finished one.
+            let partial = to.join(format!("{name}.part"));
+            fs::copy(&source, &partial).await?;
+            fs::rename(&partial, &target).await?;
+            fs::remove_file(&source).await?;
+        }
+        renamed => renamed?,
     }
     Ok(())
 }
