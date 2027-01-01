@@ -23,6 +23,7 @@
   button { padding: .25rem 1rem; border: 0; border-radius: .5rem; background: #1e3a8a; color: white; font: inherit; font-weight: 600; cursor: pointer; }
   button.danger { background: #7f1d1d; }
   button:hover { background: #1d4ed8; }
+  button:disabled { background: #334155; cursor: default; }
   .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
   .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0 2rem; }
   ol { margin: 0; padding-left: 2rem; }
@@ -40,6 +41,11 @@
   <ul id="downloads"></ul>
   <h1>Search <form id="search"><input name="query" aria-label="Search"></form></h1>
   <ul id="results"></ul>
+  <section id="commands" hidden>
+    <h1>Channel commands</h1>
+    <ul id="command-list"></ul>
+    <p class="credit">Answers appear in the log.</p>
+  </section>
   <section id="hot" hidden>
     <h1>What's hot</h1>
     <div class="columns">
@@ -165,6 +171,38 @@
     const results = await getJson("/search?query=" + encodeURIComponent(query));
     byId("results").replaceChildren(...results.map(resultRow));
   });
+
+  function commandButton(server, channel, command) {
+    const node = button(command, "", async () => {
+      // Channels often ban users who repeat a command quickly.
+      node.disabled = true;
+      setTimeout(() => { node.disabled = false; }, 5000);
+      const response = await fetch("/commands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server, channel, command }),
+      });
+      if (!response.ok) alert(`Could not send ${command} to ${channel}.`);
+    });
+    return node;
+  }
+
+  let shownCommands = "";
+
+  async function updateCommands() {
+    const channels = await getJson("/commands");
+    // Rebuilding the buttons would enable those that were just clicked.
+    const current = JSON.stringify(channels);
+    if (current === shownCommands) return;
+    shownCommands = current;
+    byId("commands").hidden = channels.length === 0;
+    byId("command-list").replaceChildren(...channels.map(({ server, channel, commands }) =>
+      element("li", "",
+        element("span", "tag server", server), channel, " ",
+        ...commands.map((command) => commandButton(server, channel, command)))));
+  }
+  updateCommands();
+  setInterval(updateCommands, 5000);
 
   function hotRow({ title, year, rating }) {
     const details = [];

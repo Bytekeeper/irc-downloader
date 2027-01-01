@@ -186,6 +186,15 @@ impl Program {
         assert!(response.unwrap().status().is_success());
     }
 
+    pub async fn send_command(&self, channel: &str, command: &str) -> u16 {
+        let request = serde_json::json!({
+            "server": "localhost", "channel": channel, "command": command,
+        });
+        let url = format!("{}/commands", self.url);
+        let response = reqwest::Client::new().post(url).json(&request).send().await;
+        response.unwrap().status().as_u16()
+    }
+
     pub async fn abort(&self, id: &Value) {
         let url = format!("{}/download/{id}", self.url);
         let response = reqwest::Client::new().delete(url).send().await;

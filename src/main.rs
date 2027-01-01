@@ -135,6 +135,20 @@ pub struct DownloadRequest {
     pub command: String,
 }
 
+#[derive(Serialize)]
+pub struct ChannelCommands {
+    pub server: ServerId,
+    pub channel: String,
+    pub commands: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CommandRequest {
+    pub server: ServerId,
+    pub channel: String,
+    pub command: String,
+}
+
 #[derive(Serialize, Default, Clone)]
 pub struct SearchResult {
     pub server: ServerId,
@@ -353,6 +367,15 @@ async fn main() -> anyhow::Result<()> {
                 eprintln!("Tried server: {}", server_id);
                 app_state.server_mut(&server_id).join_channels();
             }
+            Command::Response(RPL_TOPIC, args) => {
+                if let [_, channel, topic] = args.as_slice() {
+                    app_state.server_mut(&server_id).set_topic(channel, topic);
+                }
+            }
+            Command::TOPIC(channel, topic) => {
+                let topic = topic.unwrap_or_default();
+                app_state.server_mut(&server_id).set_topic(&channel, &topic);
+            }
             Command::NOTICE(_, notice) => {
                 let notice = notice.strip_formatting();
                 if let Some(result) = parse_search_result(server_id, &notice) {
@@ -422,6 +445,7 @@ async fn web_server(listener: TcpListener, app_state: Arc<App>) -> anyhow::Resul
         .route("/search", get(search))
         .route("/events", get(sse_handler))
         .route("/hot", get(hot_lists))
+        .route("/commands", get(channel_commands).post(send_command))
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .with_state(app_state);
     // .route("/downloads", get
@@ -474,6 +498,42 @@ async fn request_download(
         .send_privmsg(nick, command)
         .map_err(|_err| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(())
+}
+
+async fn channel_commands(State(state): State<Arc<App>>) -> Json<Vec<ChannelCommands>> {
+    let mut all = Vec::new();
+    for server in state.servers.iter() {
+        for (channel, commands) in &server.commands {
+            all.push(ChannelCommands {
+                server: server.key().clone(),
+                channel: channel.clone(),
+                commands: commands.clone(),
+            });
+        }
+    }
+    all.sort_by(|a, b| (&a.server, &a.channel).cmp(&(&b.server, &b.channel)));
+    Json(all)
+}
+
+/// Sends only commands from the current topic, so that the page cannot post any other text.
+async fn send_command(
+    State(state): State<Arc<App>>,
+    Json(request): Json<CommandRequest>,
+) -> Result<(), StatusCode> {
+    let server = state
+        .servers
+        .get(&request.server)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    server
+        .commands
+        .get(&request.channel)
+        .filter(|commands| commands.contains(&request.command))
+        .ok_or(StatusCode::NOT_FOUND)?;
+    log::info!("Sending {} to {}", request.command, request.channel);
+    server
+        .client
+        .send_privmsg(&request.channel, &request.command)
+        .map_err(|_err| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn hot_lists(State(state): State<Arc<App>>) -> Json<Option<HotLists>> {

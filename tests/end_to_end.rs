@@ -108,6 +108,39 @@ async fn refused_requests_show_the_reason_and_delay_no_others() {
 }
 
 #[tokio::test]
+async fn topic_commands_are_sent_only_on_request() {
+    let irc = irc_server(|line| match line {
+        _ if line.starts_with("JOIN") => {
+            vec![":irc.fake 332 tester #test :Welcome ~ !top !search !help".into()]
+        }
+        _ if line.contains("!top") => vec![
+            ":bot!b@host NOTICE tester :1. Some film".into(),
+            ":op!b@host TOPIC #test :Now only !latest".into(),
+        ],
+        _ => vec![],
+    })
+    .await;
+    let program = Program::start("commands", free_port().await, &[irc.port], "");
+    let commands = async || program.json("/commands").await[0]["commands"].clone();
+    eventually("commands found", async || {
+        commands().await == serde_json::json!(["!top", "!help"])
+    })
+    .await;
+    assert_eq!(irc.count("PRIVMSG"), 0);
+
+    assert_eq!(program.send_command("#test", "!other text").await, 404);
+    assert_eq!(program.send_command("#elsewhere", "!top").await, 404);
+    assert_eq!(program.send_command("#test", "!top").await, 200);
+    eventually("new topic used", async || {
+        commands().await == serde_json::json!(["!latest"])
+    })
+    .await;
+    assert_eq!(irc.count("PRIVMSG #test"), 1);
+    assert_eq!(irc.count("PRIVMSG"), 1);
+    assert!(program.log().await.contains("1. Some film"));
+}
+
+#[tokio::test]
 async fn lost_server_reconnects_while_the_other_keeps_working() {
     let lost = irc_server(|line| match line {
         _ if line.ends_with("hang-up") => vec![HANG_UP.into()],

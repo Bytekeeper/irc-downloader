@@ -2,14 +2,24 @@ use crate::{retry_requests_later, App, DownloadId, DownloadItem, DownloadStatus,
 use dashmap::DashMap;
 use futures_util::stream::AbortHandle;
 use irc::client::{data::Config, Client, ClientStream};
-use irc::proto::Message;
+use irc::proto::{FormattedStringExt, Message};
+use lazy_static::lazy_static;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{timeout, Duration, Instant};
 use tokio_stream::StreamExt;
 
 pub type ServerId = String;
+
+lazy_static! {
+    static ref REX_COMMAND: Regex = Regex::new(r"(?:^|\s)(![A-Za-z]\w*)").expect("Valid regex");
+}
+
+/// These do nothing useful without further text, so a button cannot offer them.
+const COMMANDS_WITH_TEXT: [&str; 4] = ["!s", "!search", "!request", "!get"];
 
 /// Some servers block private messages for about a minute after connecting.
 const MESSAGE_WAIT: Duration = Duration::from_secs(70);
@@ -41,6 +51,20 @@ pub struct ServerConnection {
     pub channels: Vec<Channel>,
     pub downloads: DashMap<DownloadId, DownloadItem>,
     pub connected_at: Instant,
+    /// Commands from the topic of each channel, also of channels the server put us into.
+    pub commands: BTreeMap<String, Vec<String>>,
+}
+
+fn topic_commands(topic: &str) -> Vec<String> {
+    let topic = topic.strip_formatting();
+    let mut commands = Vec::new();
+    for captures in REX_COMMAND.captures_iter(&topic) {
+        let command = captures[1].to_ascii_lowercase();
+        if !COMMANDS_WITH_TEXT.contains(&command.as_str()) && !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    commands
 }
 
 async fn connect(config: &Config) -> anyhow::Result<(Client, ClientStream)> {
@@ -116,13 +140,24 @@ impl ServerConnection {
                 channels: config.channels,
                 downloads: DashMap::new(),
                 connected_at: Instant::now(),
+                commands: BTreeMap::new(),
             },
             server,
             stream,
         ))
     }
 
+    pub fn set_topic(&mut self, channel: &str, topic: &str) {
+        self.commands
+            .retain(|name, _| !name.eq_ignore_irc_case(channel));
+        let commands = topic_commands(topic);
+        if !commands.is_empty() {
+            self.commands.insert(channel.to_string(), commands);
+        }
+    }
+
     pub fn join_channels(&mut self) {
+        self.commands.clear();
         for channel in self.channels.iter_mut() {
             channel.join_retries = 0;
             if let Err(error) = self.client.send_join(&channel.name) {
@@ -265,6 +300,33 @@ mod tests {
             server.downloads.insert(id, item);
         }
         server
+    }
+
+    #[test]
+    fn commands_are_found_in_topics() {
+        for (topic, commands) in [
+            (
+                "#XDCC  (Search:ONLINE) ~ !latest !search !request !get !top !topger !help ~ msg an ~! Soon!",
+                vec!["!latest", "!top", "!topger", "!help"],
+            ),
+            (
+                "great again!!! | Commands -> \u{3}04!help\u{3}  | not starting? -> !passive | !Help",
+                vec!["!help", "!passive"],
+            ),
+            ("ls!o_o@host 1794243894", vec![]),
+        ] {
+            assert_eq!(topic_commands(topic), commands);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_topic_replaces_the_commands() {
+        let mut server = server_with_downloads(vec![]).await;
+        server.set_topic("#Test", "!top");
+        server.set_topic("#test", "!latest");
+        assert_eq!(server.commands["#test"], ["!latest"]);
+        server.set_topic("#TEST", "");
+        assert!(server.commands.is_empty());
     }
 
     #[tokio::test]
