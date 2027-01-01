@@ -183,10 +183,7 @@
 
   let latestSearch = 0;
 
-  byId("search").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const query = event.target.elements.query.value;
-    event.target.reset();
+  async function search(query) {
     const status = byId("search-status");
     const thisSearch = ++latestSearch;
     byId("results").replaceChildren();
@@ -202,6 +199,13 @@
       status.replaceChildren(element("span", "tag error", "The search failed. Is the program still running?"));
       console.error(error);
     }
+  }
+
+  byId("search").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const query = event.target.elements.query.value;
+    event.target.reset();
+    search(query);
   });
 
   function commandButton(server, channel, command) {
@@ -251,10 +255,7 @@
     if (year) details.push(year);
     if (rating !== null) details.push(`★ ${rating.toFixed(1)}`);
     const text = element("div", "", title, " ", element("span", "details", details.join(" · ")));
-    const dlbutton = button("Search", "", async () => {
-      const results = await getJson("/search?query=" + encodeURIComponent(title));
-      byId("results").replaceChildren(...results.map(resultRow));
-    });
+    const dlbutton = button("Search", "", () => search(title));
     if (description) {
       text.append(dlbutton)
       const paragraph = element("p", "description", description);
@@ -309,12 +310,9 @@
       title.textContent = hasTitle ? previous.text : "";
       if (hasTitle) removeFromLog(previous.logRow);
     }
-    const search = element("a", "", fileName);
-    search.addEventListener("click", async () => {
-      const results = await getJson("/search?query=" + encodeURIComponent(fileName));
-      byId("results").replaceChildren(...results.map(resultRow));
-    });
-    const row = element("li", "", search, " ", element("span", "details", `${size} · ${gets} gets`));
+    const link = element("a", "", fileName);
+    link.addEventListener("click", () => search(fileName));
+    const row = element("li", "", link, " ", element("span", "details", `${size} · ${gets} gets`));
     row.value = rank;
     list.append(row);
     return true;
