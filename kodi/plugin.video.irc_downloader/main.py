@@ -13,6 +13,7 @@ LISTS = {"streaming": "Streaming", "cinema": "In cinemas"}
 POSTERS = "https://image.tmdb.org/t/p/w342"
 # The app itself waits up to 5 seconds for search results.
 TIMEOUT = 15
+REFRESH_SECONDS = 3
 
 PLUGIN_URL = sys.argv[0]
 HANDLE = int(sys.argv[1])
@@ -39,6 +40,7 @@ def add_item(item, is_folder, **parameters):
 def show_lists():
     for key, label in LISTS.items():
         add_item(xbmcgui.ListItem(label), True, list=key)
+    add_item(xbmcgui.ListItem("Downloads"), True, downloads="all")
 
 
 def show_titles(key):
@@ -85,9 +87,42 @@ def download(result):
         notify(f"Requested {result['fileName']}")
 
 
+def status_text(status):
+    if isinstance(status, str):
+        return {"SenderAbsent": "Unavailable"}.get(status, status)
+    if "Failed" in status:
+        return f"Failed: {status['Failed']}"
+    if "Delayed" in status:
+        return f"Delayed: {status['Delayed']['reason']}"
+    if "Progress" in status:
+        transferred, size = status["Progress"]["transferred"], status["Progress"]["file_size"]
+        if size:
+            return f"{100 * transferred // size} % of {size / 1e6:.0f} MB"
+        return f"{transferred / 1e6:.0f} MB"
+    return next(iter(status))
+
+
+def show_downloads():
+    downloads = json.loads(call_app("/downloads"))
+    xbmcplugin.setPluginCategory(HANDLE, "Downloads")
+    labels = [f"{status_text(d['status'])} · {d['fileName']}" for d in sorted(downloads, key=lambda d: d["id"])]
+    for label in labels or ["No downloads"]:
+        add_item(xbmcgui.ListItem(label), False, nothing="to do")
+    xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=False)
+    # Kodi starts this script again for the refresh, which then plans the next one.
+    stopping = xbmc.Monitor().waitForAbort(REFRESH_SECONDS)
+    if not stopping and xbmc.getInfoLabel("Container.FolderPath") == PLUGIN_URL + sys.argv[2]:
+        xbmc.executebuiltin("Container.Refresh")
+
+
 def main():
     parameters = dict(parse_qsl(sys.argv[2].lstrip("?")))
     try:
+        if "nothing" in parameters:
+            return
+        if "downloads" in parameters:
+            show_downloads()
+            return
         if "download" in parameters:
             download(json.loads(parameters["download"]))
             return
