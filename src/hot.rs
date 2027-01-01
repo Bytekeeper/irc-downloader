@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
-const TITLES_PER_LIST: usize = 30;
+const TITLES_PER_LIST: usize = 50;
 /// TMDB always sends 20 titles per page.
 const PAGES: usize = TITLES_PER_LIST.div_ceil(20);
 const REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
