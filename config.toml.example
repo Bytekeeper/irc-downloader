@@ -1,0 +1,68 @@
+# Copy this file to "config.toml" in the folder you start the program from, and adapt it.
+# Lines starting with "# " before a setting name are optional settings; remove the "# " to use them.
+# config.toml can hold passwords, so do not share or commit it.
+# Relative folders start at the folder you start the program from.
+
+# Files are stored here while they download.
+download_folder = "downloads"
+
+# Finished files are moved here. Existing files are never overwritten.
+# Without this, they stay in the download folder.
+# finished_folder = "finished"
+
+# Port of the web page, also used by the Kodi add-on. Default: 4000.
+# There is no login: everyone who can reach this port can use the program.
+# web_port = 4000
+
+# Some senders cannot accept connections and connect to us instead, on this port.
+# Forward it in your router or firewall. Only one such download can wait for its sender at a time.
+# 0 picks a free port each time, which works only if all ports are reachable.
+port = 5000
+
+# The IPv4 address that those senders connect to.
+# Without this, the program asks api.ipify.org at every start.
+# public_ip = "203.0.113.5"
+
+# The "What's hot" lists. Without this section, they are hidden.
+# The token is the "API Read Access Token" from https://www.themoviedb.org/settings/api
+# [tmdb]
+# token = "your-token"
+# Country for streaming offers and cinema releases. Default: "DE".
+# region = "DE"
+# Language of titles and descriptions. Searches use these titles. Default: "de-DE".
+# language = "de-DE"
+
+# One [[servers]] block for each IRC server. Each needs a different server address.
+[[servers]]
+# "search = true" sends your searches to this channel, as "!s <text>".
+# Use false for channels you only need to be in, for example because a sender requires it.
+channels = [
+    { name = "#example", search = true },
+    { name = "#example-chat", search = false },
+]
+
+[servers.config]
+server = "irc.example.org"
+nickname = "your-nickname"
+
+# Used in this order if the nickname is taken.
+# alt_nicks = ["your-nickname2", "your-nickname3"]
+
+# Password of your registered nickname, sent to NickServ after connecting.
+# nick_password = "your-password"
+
+# Password of the server itself. Most servers have none.
+# password = "server-password"
+
+# Encrypted connection. Default: true.
+# use_tls = true
+
+# Default: 6697 with encryption, 6667 without.
+# port = 6697
+
+# A second server:
+# [[servers]]
+# channels = [{ name = "#other", search = true }]
+# [servers.config]
+# server = "irc.example.net"
+# nickname = "your-nickname"
