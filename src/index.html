@@ -223,23 +223,30 @@
   setInterval(updateHot, 60000);
 
   const rankings = new Map();
+  const previousLines = new Map();
 
   // Bots answer commands like "!top" with lines such as "[2] some.file.mkv (9.3G) (7714x)".
   function addToRanking({ kind, server, name, text }) {
-    const match = kind === "user" && text.match(/\[\s*(\d+)\]\s+(\S+)\s+\(([\d.,]+\s?[KMGT]i?B?)\)\s+\((\d+)x\)/i);
+    if (kind !== "user") return;
+    const key = `${server} ${name}`;
+    const previousLine = previousLines.get(key) ?? "";
+    previousLines.set(key, text);
+    const match = text.match(/\[\s*(\d+)\]\s+(\S+)\s+\(([\d.,]+\s?[KMGT]i?B?)\)\s+\((\d+)x\)/i);
     if (!match) return;
     const [, rank, fileName, size, gets] = match;
-    const key = `${server} ${name}`;
     if (!rankings.has(key)) {
+      const title = element("div", "details");
       const list = element("ol", "");
       const section = element("div", "",
-        element("h2", "", name, " ", element("span", "tag server", server)), list);
+        element("h2", "", name, " ", element("span", "tag server", server)), title, list);
       byId("rankings").append(section);
-      rankings.set(key, list);
+      rankings.set(key, { title, list });
     }
-    const list = rankings.get(key);
+    const { title, list } = rankings.get(key);
     // A bot sends each list in order, so a rank that does not increase starts the next list.
     if (list.lastChild && Number(rank) <= list.lastChild.value) list.replaceChildren();
+    // The title, like "TOP 50 MOST LEECHED PACKS", comes right before the first entry.
+    if (!list.lastChild) title.textContent = /\btop\b/i.test(previousLine) && !previousLine.startsWith("[") ? previousLine : "";
     const row = element("li", "", fileName, " ", element("span", "details", `${size} · ${gets} gets`));
     row.value = rank;
     list.append(row);
@@ -269,6 +276,7 @@
     for (const list of logSections.values()) list.replaceChildren();
     byId("rankings").replaceChildren();
     rankings.clear();
+    previousLines.clear();
   });
   events.addEventListener("irc-message", (event) => {
     const entry = JSON.parse(event.data);
