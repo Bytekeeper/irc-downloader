@@ -56,6 +56,8 @@ pub struct Configuration {
     port: u16,
     #[serde(default = "default_web_port")]
     web_port: u16,
+    /// Looked up online if missing.
+    public_ip: Option<Ipv4Addr>,
     tmdb: Option<TmdbConfig>,
 }
 
@@ -230,12 +232,15 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("Could not open web port {web_port}"))?;
 
-    let myip: std::net::Ipv4Addr = reqwest::get("https://api.ipify.org/")
-        .await?
-        .text()
-        .await?
-        .parse()
-        .expect("Could not retrieve own ip");
+    let myip = match configuration.public_ip {
+        Some(ip) => ip,
+        None => reqwest::get("https://api.ipify.org/")
+            .await?
+            .text()
+            .await?
+            .parse()
+            .expect("Could not retrieve own ip"),
+    };
     let servers = DashMap::new();
     let mut streams = Vec::new();
     let mut connections: FuturesUnordered<_> = configuration

@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
-const API: &str = "https://api.themoviedb.org/3";
 const TITLES_PER_LIST: usize = 10;
 const REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
@@ -11,10 +10,16 @@ const RETRY: Duration = Duration::from_secs(10 * 60);
 #[derive(Deserialize, Serialize)]
 pub struct TmdbConfig {
     token: String,
+    #[serde(default = "default_url")]
+    url: String,
     #[serde(default = "default_region")]
     region: String,
     #[serde(default = "default_language")]
     language: String,
+}
+
+fn default_url() -> String {
+    "https://api.themoviedb.org/3".into()
 }
 
 fn default_region() -> String {
@@ -78,7 +83,7 @@ async fn fetch(config: &TmdbConfig) -> reqwest::Result<HotLists> {
         .build()?;
     let get = async |path: &str, filter: &[(&str, &str)]| {
         let page: Page = client
-            .get(format!("{API}/{path}"))
+            .get(format!("{}/{path}", config.url))
             .bearer_auth(&config.token)
             .query(&[("language", &config.language)])
             .query(filter)
