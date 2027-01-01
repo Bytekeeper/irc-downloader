@@ -1,0 +1,14 @@
+# Copy to ~/.config/systemd/user/ and adapt the folder if the program is elsewhere.
+[Unit]
+Description=IRC downloader
+
+[Service]
+# Must contain config.toml.
+WorkingDirectory=%h/irc_downloader
+ExecStart=%h/irc_downloader/irc_downloader
+# The program stops if it cannot reach an IRC server at the start, for example right after boot.
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
