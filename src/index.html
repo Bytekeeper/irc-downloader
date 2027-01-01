@@ -226,13 +226,14 @@
   const previousLines = new Map();
 
   // Bots answer commands like "!top" with lines such as "[2] some.file.mkv (9.3G) (7714x)".
-  function addToRanking({ kind, server, name, text }) {
-    if (kind !== "user") return;
+  // Returns whether the line was one of these, so that it is not shown in the log as well.
+  function addToRanking({ kind, server, name, text }, logRow) {
+    if (kind !== "user") return false;
     const key = `${server} ${name}`;
-    const previousLine = previousLines.get(key) ?? "";
-    previousLines.set(key, text);
+    const previous = previousLines.get(key);
+    previousLines.set(key, { text, logRow });
     const match = text.match(/\[\s*(\d+)\]\s+(\S+)\s+\(([\d.,]+\s?[KMGT]i?B?)\)\s+\((\d+)x\)/i);
-    if (!match) return;
+    if (!match) return false;
     const [, rank, fileName, size, gets] = match;
     if (!rankings.has(key)) {
       const title = element("div", "details");
@@ -246,10 +247,15 @@
     // A bot sends each list in order, so a rank that does not increase starts the next list.
     if (list.lastChild && Number(rank) <= list.lastChild.value) list.replaceChildren();
     // The title, like "TOP 50 MOST LEECHED PACKS", comes right before the first entry.
-    if (!list.lastChild) title.textContent = /\btop\b/i.test(previousLine) && !previousLine.startsWith("[") ? previousLine : "";
+    if (!list.lastChild) {
+      const hasTitle = previous?.logRow.isConnected && /\btop\b/i.test(previous.text);
+      title.textContent = hasTitle ? previous.text : "";
+      if (hasTitle) removeFromLog(previous.logRow);
+    }
     const row = element("li", "", fileName, " ", element("span", "details", `${size} · ${gets} gets`));
     row.value = rank;
     list.append(row);
+    return true;
   }
 
   const logSections = new Map();
@@ -270,6 +276,15 @@
     return logSections.get(key);
   }
 
+  function removeFromLog(row) {
+    const section = row.closest("details");
+    row.remove();
+    if (!section.querySelector("li")) {
+      section.remove();
+      logSections.delete(section.dataset.key);
+    }
+  }
+
   const events = new EventSource("/events");
   // The server sends its history on every connect, also when the browser reconnects by itself.
   events.addEventListener("open", () => {
@@ -280,11 +295,11 @@
   });
   events.addEventListener("irc-message", (event) => {
     const entry = JSON.parse(event.data);
-    addToRanking(entry);
-    const list = logSection(entry);
     const row = element("li", "");
     if (entry.nick) row.append(element("span", "tag nick", entry.nick));
     row.append(entry.text);
+    if (addToRanking(entry, row)) return;
+    const list = logSection(entry);
     list.append(row);
     if (list.children.length > 100) list.firstChild.remove();
   });
