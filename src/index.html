@@ -252,7 +252,12 @@
       title.textContent = hasTitle ? previous.text : "";
       if (hasTitle) removeFromLog(previous.logRow);
     }
-    const row = element("li", "", fileName, " ", element("span", "details", `${size} · ${gets} gets`));
+    const search = element("a", "", fileName);
+    search.addEventListener("click", async () => {
+      const results = await getJson("/search?query=" + encodeURIComponent(fileName));
+      byId("results").replaceChildren(...results.map(resultRow));
+    });
+    const row = element("li", "", search, " ", element("span", "details", `${size} · ${gets} gets`));
     row.value = rank;
     list.append(row);
     return true;
