@@ -40,7 +40,8 @@ async fn search_download_and_abort() {
     })
     .await;
 
-    let results = program.json("/search?query=some%20film").await;
+    let search = program.json("/search?query=some%20film").await;
+    let results = &search["results"];
     assert_eq!(results[0]["fileName"], "good.mkv");
     assert_eq!(
         (&results[0]["gets"], &results[0]["size"]),
@@ -104,6 +105,32 @@ async fn refused_requests_show_the_reason_and_delay_no_others() {
     assert_eq!(
         program.download("waiting.mkv").await.unwrap()["status"],
         "Requested"
+    );
+}
+
+#[tokio::test]
+async fn search_tells_which_channels_refused_it() {
+    let refusing = irc_server(|line| match line {
+        _ if line.contains("!s ") => {
+            vec![":irc.fake 404 tester #test :You need voice (+v) (#test)".into()]
+        }
+        _ => vec![],
+    })
+    .await;
+    let silent = irc_server(|_| vec![]).await;
+    let ports = [refusing.port, silent.port];
+    let program = Program::start("voice", free_port().await, &ports, "");
+    eventually("both joined", async || {
+        refusing.count("JOIN") == 1 && silent.count("JOIN") == 1
+    })
+    .await;
+
+    let search = program.json("/search?query=film").await;
+    assert_eq!(
+        search,
+        serde_json::json!({"results": [], "refusals": [
+            {"server": "localhost", "channel": "#test", "reason": "You need voice (+v) (#test)"}
+        ]})
     );
 }
 

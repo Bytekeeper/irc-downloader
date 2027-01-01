@@ -181,13 +181,17 @@ impl ServerConnection {
         Some(delay)
     }
 
-    pub fn search(&self, query: &str) {
+    /// Returns how many channels were asked.
+    pub fn search(&self, query: &str) -> usize {
+        let mut asked = 0;
         for channel in self.channels.iter().filter(|c| c.search) {
             let request = format!("!s {}", query);
-            if let Err(error) = self.client.send_privmsg(&channel.name, request) {
-                log::warn!("Could not search in {}: {}", channel.name, error);
+            match self.client.send_privmsg(&channel.name, request) {
+                Ok(()) => asked += 1,
+                Err(error) => log::warn!("Could not search in {}: {}", channel.name, error),
             }
         }
+        asked
     }
 
     /// Without a nick, this concerns the requests to all senders.

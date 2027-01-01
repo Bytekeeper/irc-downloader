@@ -25,6 +25,8 @@
   button:hover { background: #1d4ed8; }
   button:disabled { background: #334155; cursor: default; }
   .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
+  #search-status:not(:empty) { padding: .5rem 0; }
+  #search-status div + div { margin-top: .5rem; }
   .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0 2rem; }
   ol { margin: 0; padding-left: 2rem; }
   #hot li { margin: .75rem 0; }
@@ -47,6 +49,7 @@
   <h1>Downloads</h1>
   <ul id="downloads"></ul>
   <h1>Search <form id="search"><input name="query" aria-label="Search"></form></h1>
+  <div id="search-status" role="status"></div>
   <ul id="results"></ul>
   <section id="commands" hidden>
     <h1>Channel commands</h1>
@@ -172,12 +175,33 @@
       element("span", "details", details.join(" · ")));
   }
 
+  function refusalRow({ server, channel, reason }) {
+    return element("div", "",
+      element("span", "tag server", server), ` ${channel} refused the search: `,
+      element("span", "tag error", reason));
+  }
+
+  let latestSearch = 0;
+
   byId("search").addEventListener("submit", async (event) => {
     event.preventDefault();
     const query = event.target.elements.query.value;
     event.target.reset();
-    const results = await getJson("/search?query=" + encodeURIComponent(query));
-    byId("results").replaceChildren(...results.map(resultRow));
+    const status = byId("search-status");
+    const thisSearch = ++latestSearch;
+    byId("results").replaceChildren();
+    status.replaceChildren(`Searching for "${query}"…`);
+    try {
+      const { results, refusals } = await getJson("/search?query=" + encodeURIComponent(query));
+      if (thisSearch !== latestSearch) return;
+      status.replaceChildren(...refusals.map(refusalRow));
+      if (results.length === 0) status.prepend(element("div", "", `No results for "${query}".`));
+      byId("results").replaceChildren(...results.map(resultRow));
+    } catch (error) {
+      if (thisSearch !== latestSearch) return;
+      status.replaceChildren(element("span", "tag error", "The search failed. Is the program still running?"));
+      console.error(error);
+    }
   });
 
   function commandButton(server, channel, command) {
@@ -227,7 +251,12 @@
     if (year) details.push(year);
     if (rating !== null) details.push(`★ ${rating.toFixed(1)}`);
     const text = element("div", "", title, " ", element("span", "details", details.join(" · ")));
+    const dlbutton = button("Search", "", async () => {
+      const results = await getJson("/search?query=" + encodeURIComponent(title));
+      byId("results").replaceChildren(...results.map(resultRow));
+    });
     if (description) {
+      text.append(dlbutton)
       const paragraph = element("p", "description", description);
       paragraph.addEventListener("click", () => paragraph.classList.toggle("open"));
       text.append(paragraph);

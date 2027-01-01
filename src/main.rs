@@ -187,7 +187,19 @@ fn without_padding(size: &str) -> String {
 #[derive(Serialize, Default, Clone)]
 pub struct Search {
     results: Vec<SearchResult>,
+    refusals: Vec<Refusal>,
 }
+
+/// A channel that did not accept our message, for example because we need voice.
+#[derive(Serialize, Clone)]
+pub struct Refusal {
+    server: ServerId,
+    channel: String,
+    reason: String,
+}
+
+const SEARCH_WAIT: Duration = Duration::from_secs(1);
+const MAX_SEARCH_WAIT: Duration = Duration::from_secs(5);
 
 pub struct App {
     search: Mutex<Search>,
@@ -387,6 +399,15 @@ async fn main() -> anyhow::Result<()> {
                     app_state.server_mut(&server_id).handle_sender_gone(nick);
                 }
             }
+            Command::Response(Response::ERR_CANNOTSENDTOCHAN, args) => {
+                if let [_, channel, .., reason] = args.as_slice() {
+                    app_state.search.lock().unwrap().refusals.push(Refusal {
+                        server: server_id,
+                        channel: channel.clone(),
+                        reason: reason.as_str().strip_formatting().to_string(),
+                    });
+                }
+            }
             // The library names 477 after an old standard; today it means "registered users only".
             Command::Response(Response::ERR_NOCHANMODES, args) => {
                 if let Some(channel) = args.get(1) {
@@ -557,14 +578,23 @@ struct SearchQuery {
 async fn search(
     State(state): State<Arc<App>>,
     Query(search_query): Query<SearchQuery>,
-) -> Result<Json<Vec<SearchResult>>, StatusCode> {
-    state.search.lock().unwrap().results.clear();
-    for server in state.servers.iter_mut() {
-        server.search(&search_query.query);
+) -> Json<Search> {
+    *state.search.lock().unwrap() = Search::default();
+    let asked: usize = state
+        .servers
+        .iter()
+        .map(|server| server.search(&search_query.query))
+        .sum();
+    let start = Instant::now();
+    loop {
+        // Nobody tells us when the answers are complete.
+        tokio::time::sleep(SEARCH_WAIT).await;
+        let search = state.search.lock().unwrap().clone();
+        let answered = !search.results.is_empty() || search.refusals.len() >= asked;
+        if answered || start.elapsed() >= MAX_SEARCH_WAIT {
+            return Json(search);
+        }
     }
-    // TODO find a better way to wait for results
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    Ok(Json(state.search.lock().unwrap().results.clone()))
 }
 
 async fn sse_handler(
