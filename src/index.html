@@ -188,6 +188,8 @@
     const thisSearch = ++latestSearch;
     byId("results").replaceChildren();
     status.replaceChildren(`Searching for "${query}"…`);
+    // The lists that start searches can be far below the results.
+    byId("search").scrollIntoView({ block: "nearest" });
     try {
       const { results, refusals } = await getJson("/search?query=" + encodeURIComponent(query));
       if (thisSearch !== latestSearch) return;
