@@ -27,6 +27,13 @@
   .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
   .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0 2rem; }
   ol { margin: 0; padding-left: 2rem; }
+  #hot li { margin: .75rem 0; }
+  .hot-title { display: flex; gap: .75rem; margin: 0; }
+  /* Puts the list number on the line of the title. */
+  .hot-title > :last-child { align-self: baseline; }
+  .poster { flex: none; width: 4.5rem; height: 6.75rem; border-radius: .25rem; background: #334155; object-fit: cover; }
+  .description { margin: 0; color: #94a3b8; font-size: .875rem; cursor: pointer; }
+  .description:not(.open) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
   .credit { margin: .5rem 0; color: #94a3b8; font-size: .8rem; }
   .details { color: #94a3b8; white-space: nowrap; }
   .nick { background: #b45309; }
@@ -205,17 +212,38 @@
   updateCommands();
   setInterval(updateCommands, 5000);
 
-  function hotRow({ title, year, rating }) {
+  function posterNode(poster) {
+    if (!poster) return element("div", "poster");
+    const image = element("img", "poster");
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.src = `https://image.tmdb.org/t/p/w154${poster}`;
+    return image;
+  }
+
+  function hotRow({ title, year, rating, description, poster }) {
     const details = [];
     if (year) details.push(year);
     if (rating !== null) details.push(`★ ${rating.toFixed(1)}`);
-    return element("li", "", title, " ", element("span", "details", details.join(" · ")));
+    const text = element("div", "", title, " ", element("span", "details", details.join(" · ")));
+    if (description) {
+      const paragraph = element("p", "description", description);
+      paragraph.addEventListener("click", () => paragraph.classList.toggle("open"));
+      text.append(paragraph);
+    }
+    return element("li", "", element("div", "hot-title", posterNode(poster), text));
   }
+
+  let shownHot = "";
 
   async function updateHot() {
     const hot = await getJson("/hot");
     byId("hot").hidden = !hot;
-    if (!hot) return;
+    // Rebuilding the lists would close an opened description.
+    const current = JSON.stringify(hot);
+    if (!hot || current === shownHot) return;
+    shownHot = current;
     byId("hot-streaming").replaceChildren(...hot.streaming.map(hotRow));
     byId("hot-cinema").replaceChildren(...hot.cinema.map(hotRow));
   }

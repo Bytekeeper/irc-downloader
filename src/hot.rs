@@ -41,6 +41,9 @@ pub struct HotTitle {
     title: String,
     year: Option<String>,
     rating: Option<f64>,
+    description: Option<String>,
+    /// Relative to the TMDB image server.
+    poster: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +61,8 @@ struct Entry {
     popularity: f64,
     vote_average: f64,
     vote_count: u32,
+    overview: Option<String>,
+    poster_path: Option<String>,
 }
 
 /// Keeps the lists in the app up to date.
@@ -119,6 +124,8 @@ fn most_popular(mut entries: Vec<Entry>) -> Vec<HotTitle> {
                 .release_date
                 .and_then(|date| date.get(..4).map(str::to_string)),
             rating: Some(entry.vote_average).filter(|_| entry.vote_count > 0),
+            description: entry.overview.filter(|text| !text.is_empty()),
+            poster: entry.poster_path,
         })
         .collect()
 }
@@ -131,21 +138,28 @@ mod tests {
     fn films_and_series_are_merged_by_popularity() {
         let page: Page = serde_json::from_str(
             r#"{"results": [
-                {"title": "Film", "release_date": "2026-11-02", "popularity": 5.5, "vote_average": 7.25, "vote_count": 10},
-                {"name": "Series", "first_air_date": "", "popularity": 90, "vote_average": 0, "vote_count": 0}
+                {"title": "Film", "release_date": "2026-11-02", "popularity": 5.5, "vote_average": 7.25, "vote_count": 10, "overview": "A plot.", "poster_path": "/film.jpg"},
+                {"name": "Series", "first_air_date": "", "popularity": 90, "vote_average": 0, "vote_count": 0, "overview": "", "poster_path": null}
             ]}"#,
         )
         .unwrap();
-        let title = |title: &str, year: Option<&str>, rating| HotTitle {
-            title: title.into(),
-            year: year.map(Into::into),
-            rating,
-        };
         assert_eq!(
             most_popular(page.results),
             [
-                title("Series", None, None),
-                title("Film", Some("2026"), Some(7.25))
+                HotTitle {
+                    title: "Series".into(),
+                    year: None,
+                    rating: None,
+                    description: None,
+                    poster: None,
+                },
+                HotTitle {
+                    title: "Film".into(),
+                    year: Some("2026".into()),
+                    rating: Some(7.25),
+                    description: Some("A plot.".into()),
+                    poster: Some("/film.jpg".into()),
+                },
             ]
         );
     }
