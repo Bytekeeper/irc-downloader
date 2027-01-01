@@ -1,0 +1,147 @@
+use crate::App;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::time::{sleep, Duration};
+
+const API: &str = "https://api.themoviedb.org/3";
+const TITLES_PER_LIST: usize = 10;
+const REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
+const RETRY: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Deserialize, Serialize)]
+pub struct TmdbConfig {
+    token: String,
+    #[serde(default = "default_region")]
+    region: String,
+    #[serde(default = "default_language")]
+    language: String,
+}
+
+fn default_region() -> String {
+    "DE".into()
+}
+
+fn default_language() -> String {
+    "de-DE".into()
+}
+
+#[derive(Serialize, Clone)]
+pub struct HotLists {
+    streaming: Vec<HotTitle>,
+    cinema: Vec<HotTitle>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct HotTitle {
+    title: String,
+    year: Option<String>,
+    rating: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    results: Vec<Entry>,
+}
+
+/// Films and series use different names for the same fields.
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(alias = "name")]
+    title: String,
+    #[serde(alias = "first_air_date")]
+    release_date: Option<String>,
+    popularity: f64,
+    vote_average: f64,
+    vote_count: u32,
+}
+
+/// Keeps the lists in the app up to date.
+pub async fn run(app: Arc<App>, config: TmdbConfig) {
+    loop {
+        let wait = match fetch(&config).await {
+            Ok(lists) => {
+                *app.hot.lock().unwrap() = Some(lists);
+                REFRESH
+            }
+            Err(error) => {
+                log::warn!("Could not load the hot list from TMDB: {}", error);
+                RETRY
+            }
+        };
+        sleep(wait).await;
+    }
+}
+
+async fn fetch(config: &TmdbConfig) -> reqwest::Result<HotLists> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let get = async |path: &str, filter: &[(&str, &str)]| {
+        let page: Page = client
+            .get(format!("{API}/{path}"))
+            .bearer_auth(&config.token)
+            .query(&[("language", &config.language)])
+            .query(filter)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        reqwest::Result::Ok(page.results)
+    };
+    let on_subscription = [
+        ("watch_region", config.region.as_str()),
+        ("with_watch_monetization_types", "flatrate"),
+        ("sort_by", "popularity.desc"),
+    ];
+    let mut streaming = get("discover/movie", &on_subscription).await?;
+    streaming.extend(get("discover/tv", &on_subscription).await?);
+    let cinema = get("movie/now_playing", &[("region", &config.region)]).await?;
+    Ok(HotLists {
+        streaming: most_popular(streaming),
+        cinema: most_popular(cinema),
+    })
+}
+
+fn most_popular(mut entries: Vec<Entry>) -> Vec<HotTitle> {
+    entries.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+    entries
+        .into_iter()
+        .take(TITLES_PER_LIST)
+        .map(|entry| HotTitle {
+            title: entry.title,
+            year: entry
+                .release_date
+                .and_then(|date| date.get(..4).map(str::to_string)),
+            rating: Some(entry.vote_average).filter(|_| entry.vote_count > 0),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn films_and_series_are_merged_by_popularity() {
+        let page: Page = serde_json::from_str(
+            r#"{"results": [
+                {"title": "Film", "release_date": "2026-11-02", "popularity": 5.5, "vote_average": 7.25, "vote_count": 10},
+                {"name": "Series", "first_air_date": "", "popularity": 90, "vote_average": 0, "vote_count": 0}
+            ]}"#,
+        )
+        .unwrap();
+        let title = |title: &str, year: Option<&str>, rating| HotTitle {
+            title: title.into(),
+            year: year.map(Into::into),
+            rating,
+        };
+        assert_eq!(
+            most_popular(page.results),
+            [
+                title("Series", None, None),
+                title("Film", Some("2026"), Some(7.25))
+            ]
+        );
+    }
+}

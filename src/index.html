@@ -24,6 +24,9 @@
   button.danger { background: #7f1d1d; }
   button:hover { background: #1d4ed8; }
   .tag { padding: .25rem; border-radius: .5rem; background: #404040; color: white; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0 2rem; }
+  ol { margin: 0; padding-left: 2rem; }
+  .credit { margin: .5rem 0; color: #94a3b8; font-size: .8rem; }
   .details { color: #94a3b8; white-space: nowrap; }
   .nick { background: #b45309; }
   .server { background: #c2410c; }
@@ -37,6 +40,14 @@
   <ul id="downloads"></ul>
   <h1>Search <form id="search"><input name="query" aria-label="Search"></form></h1>
   <ul id="results"></ul>
+  <section id="hot" hidden>
+    <h1>What's hot</h1>
+    <div class="columns">
+      <div><h2>Streaming</h2><ol id="hot-streaming"></ol></div>
+      <div><h2>In cinemas</h2><ol id="hot-cinema"></ol></div>
+    </div>
+    <p class="credit">Source: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+  </section>
   <details>
     <summary>Log</summary>
     <h2>Server</h2>
@@ -154,6 +165,23 @@
     const results = await getJson("/search?query=" + encodeURIComponent(query));
     byId("results").replaceChildren(...results.map(resultRow));
   });
+
+  function hotRow({ title, year, rating }) {
+    const details = [];
+    if (year) details.push(year);
+    if (rating !== null) details.push(`★ ${rating.toFixed(1)}`);
+    return element("li", "", title, " ", element("span", "details", details.join(" · ")));
+  }
+
+  async function updateHot() {
+    const hot = await getJson("/hot");
+    byId("hot").hidden = !hot;
+    if (!hot) return;
+    byId("hot-streaming").replaceChildren(...hot.streaming.map(hotRow));
+    byId("hot-cinema").replaceChildren(...hot.cinema.map(hotRow));
+  }
+  updateHot();
+  setInterval(updateHot, 60000);
 
   const logSections = new Map();
 

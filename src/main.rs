@@ -1,8 +1,10 @@
 mod dcc;
+mod hot;
 mod log_entry;
 mod server;
 
 use crate::dcc::DccSend;
+use crate::hot::{HotLists, TmdbConfig};
 use crate::log_entry::{Log, LogEntry};
 use crate::server::{ServerConfig, ServerConnection, ServerId};
 use anyhow::Context;
@@ -54,6 +56,7 @@ pub struct Configuration {
     port: u16,
     #[serde(default = "default_web_port")]
     web_port: u16,
+    tmdb: Option<TmdbConfig>,
 }
 
 fn default_web_port() -> u16 {
@@ -173,6 +176,7 @@ pub struct Search {
 pub struct App {
     search: Mutex<Search>,
     log: Log,
+    hot: Mutex<Option<HotLists>>,
     myip: Ipv4Addr,
     servers: DashMap<String, ServerConnection>,
     download_id: AtomicUsize,
@@ -247,11 +251,15 @@ async fn main() -> anyhow::Result<()> {
     let app_state = Arc::new(App {
         search: Default::default(),
         log: Log::new(),
+        hot: Mutex::new(None),
         myip,
         servers,
         download_id: AtomicUsize::new(0),
     });
     tokio::spawn(web_server(web_listener, app_state.clone()));
+    if let Some(tmdb) = configuration.tmdb.take() {
+        tokio::spawn(hot::run(app_state.clone(), tmdb));
+    }
 
     let (message_sender, mut messages) = mpsc::channel(100);
     for (server_id, stream) in streams {
@@ -408,6 +416,7 @@ async fn web_server(listener: TcpListener, app_state: Arc<App>) -> anyhow::Resul
         .route("/download/{id}", delete(abort_download))
         .route("/search", get(search))
         .route("/events", get(sse_handler))
+        .route("/hot", get(hot_lists))
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .with_state(app_state);
     // .route("/downloads", get
@@ -460,6 +469,10 @@ async fn request_download(
         .send_privmsg(nick, command)
         .map_err(|_err| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(())
+}
+
+async fn hot_lists(State(state): State<Arc<App>>) -> Json<Option<HotLists>> {
+    Json(state.hot.lock().unwrap().clone())
 }
 
 async fn downloads(State(state): State<Arc<App>>) -> Json<Vec<DownloadItem>> {
